@@ -5,6 +5,7 @@ import {
   buildQueueSubjectKey,
   hasNoindex,
   isIndexablePage,
+  isTrailingSlashOnlyRedirect,
   urlsMatch,
 } from "../utils";
 
@@ -51,8 +52,12 @@ export function evaluateIndexability(context: CrawlEvidenceContext): Observation
       });
     }
 
+    // A redirect that only adds or removes a trailing slash is not reported:
+    // Foundfy requests URLs without the slash, so this is not evidence that the
+    // site links to a redirecting URL (it was 9 of 15 findings on one WordPress site).
     const hasRedirect =
-      page.redirectChain.length > 0 || !urlsMatch(page.requestedUrl, page.finalUrl);
+      (page.redirectChain.length > 0 || !urlsMatch(page.requestedUrl, page.finalUrl)) &&
+      !isTrailingSlashOnlyRedirect(page);
 
     if (hasRedirect) {
       const rule = getRuleDefinition("indexability.redirecting_url");

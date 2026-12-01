@@ -2,6 +2,7 @@ import type { StoredObservation } from "@/lib/observations/types";
 import { MAX_PAGES_PER_CRAWL } from "@/lib/crawler/types";
 import { normalizeComparisonUrl } from "@/lib/findings/comparison/normalize-comparison-url";
 import { isSameSite, normalizeCrawlUrl } from "@/lib/crawler/url/normalize";
+import { isRetiredTrailingSlashRedirectFinding } from "@/lib/observations/utils";
 
 const SITE_WIDE_RULES = new Set([
   "site_discovery.robots_txt_missing",
@@ -56,6 +57,10 @@ export function extractFindingRecrawlUrls(
   const urls: string[] = [];
 
   for (const observation of observations) {
+    // Trailing-slash-only redirects are no longer findings; do not spend rescan slots on them.
+    if (isRetiredTrailingSlashRedirectFinding(observation)) {
+      continue;
+    }
     urls.push(...collectEvidenceUrls(observation as StoredObservation));
   }
 

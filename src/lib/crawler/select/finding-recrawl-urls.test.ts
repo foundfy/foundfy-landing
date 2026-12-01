@@ -131,3 +131,39 @@ describe("selectFindingRecrawlUrls", () => {
     expect(selected).not.toContain("https://example.com/sitemap.xml");
   });
 });
+
+describe("extractFindingRecrawlUrls and retired trailing-slash redirects", () => {
+  it("does not spend rescan slots on slash-only redirect findings", () => {
+    const urls = extractFindingRecrawlUrls([
+      observation({
+        ruleKey: "indexability.redirecting_url",
+        pageUrl: "https://example.com/contacto",
+        evidence: {
+          requestedUrl: "https://example.com/contacto",
+          finalUrl: "https://example.com/contacto/",
+          redirectChain: [{ url: "https://example.com/contacto", statusCode: 301 }],
+        },
+      }),
+    ]);
+
+    expect(urls).toEqual([]);
+  });
+
+  it("keeps real redirect findings as rescan candidates", () => {
+    const urls = extractFindingRecrawlUrls([
+      observation({
+        ruleKey: "indexability.redirecting_url",
+        pageUrl: "https://example.com/antigua",
+        evidence: {
+          requestedUrl: "https://example.com/antigua",
+          finalUrl: "https://example.com/nueva",
+          redirectChain: [{ url: "https://example.com/antigua", statusCode: 301 }],
+        },
+      }),
+    ]);
+
+    expect(urls).toEqual(
+      expect.arrayContaining(["https://example.com/antigua", "https://example.com/nueva"]),
+    );
+  });
+});
