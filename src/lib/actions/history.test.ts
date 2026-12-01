@@ -23,3 +23,17 @@ describe("action history visibility", () => {
     ).toBe("unsafe_stale");
   });
 });
+
+describe("ACT Step 1 history state", () => {
+  it("shows a reported publication as its own state, not as executed", () => {
+    expect(
+      actionSafetyState({
+        status: "published_externally",
+        executeAvailable: false,
+        executeBlockedReason: null,
+      }),
+    ).toBe("published_externally");
+    expect(canSubmitExecute("published_externally")).toBe(false);
+    expect(canOfferExecute({ status: "published_externally", actionType: "update_meta_description" })).toBe(false);
+  });
+});

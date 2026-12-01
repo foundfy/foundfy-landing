@@ -98,3 +98,9 @@ describe("disconnect/property-change Google-metric cleanup", () => {
     expect(deleteSearchAnalyticsForWebsiteMock).not.toHaveBeenCalled();
   });
 });
+
+describe("ACT Step 1 retention", () => {
+  it("keeps published_externally actions out of the open statuses deleted on disconnect", () => {
+    expect(OPEN_ACTION_STATUSES).not.toContain("published_externally");
+  });
+});

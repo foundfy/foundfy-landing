@@ -1,7 +1,13 @@
-import { ACTION_VERIFICATION_PLAN, ADAPTER_NOT_CONNECTED, TITLE_VERIFICATION_PLAN } from "./config";
+import {
+  ACTION_VERIFICATION_PLAN,
+  ADAPTER_NOT_CONNECTED,
+  EXTERNAL_VERIFICATION_PLAN,
+  TITLE_VERIFICATION_PLAN,
+} from "./config";
 import { PAGE_TITLE_ACTION_TYPE } from "@/lib/decisions/supported-action";
 import type {
   ActionPreviewView,
+  ActionPublicationView,
   ActionRecord,
   ActionVerificationView,
   ActionLearningView,
@@ -14,6 +20,8 @@ export function toActionPreview(input: {
   decision: Pick<DecisionView, "id" | "title" | "explanation" | "why">;
   executeAvailable: boolean;
   executeBlockedReason: ExecuteBlockedReason;
+  reportPublicationAvailable?: boolean;
+  publication?: ActionPublicationView | null;
   verification?: ActionVerificationView | null;
   learning?: ActionLearningView | null;
 }): ActionPreviewView {
@@ -43,14 +51,18 @@ export function toActionPreview(input: {
     },
     mutationSpec: input.action.mutationSpec,
     verificationPlan:
-      input.action.actionType === PAGE_TITLE_ACTION_TYPE
-        ? TITLE_VERIFICATION_PLAN
-        : ACTION_VERIFICATION_PLAN,
+      input.action.status === "published_externally"
+        ? EXTERNAL_VERIFICATION_PLAN
+        : input.action.actionType === PAGE_TITLE_ACTION_TYPE
+          ? TITLE_VERIFICATION_PLAN
+          : ACTION_VERIFICATION_PLAN,
     evidenceRefs: input.action.evidenceRefs,
     createdAt: input.action.createdAt,
     approvedAt: input.action.approvedAt,
     executeAvailable: input.executeAvailable,
     executeBlockedReason: input.executeBlockedReason,
+    reportPublicationAvailable: input.reportPublicationAvailable ?? false,
+    publication: input.publication ?? null,
     verification: input.verification ?? null,
     learning: input.learning ?? null,
   };
@@ -61,7 +73,11 @@ export function executeAvailability(input: {
   unsafe: boolean;
   adapterReady: boolean;
 }): { executeAvailable: boolean; executeBlockedReason: ExecuteBlockedReason } {
-  if (input.status === "blocked" || input.status === "executed") {
+  if (
+    input.status === "blocked" ||
+    input.status === "executed" ||
+    input.status === "published_externally"
+  ) {
     return { executeAvailable: false, executeBlockedReason: null };
   }
 

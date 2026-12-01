@@ -47,7 +47,17 @@ export type ExpectedFieldChange = {
   after: string;
 };
 
-export type ManualSeoImprovementSpec = {
+// Optional comparison policy. Defaults keep the operator regression check unchanged.
+export type RegressionComparisonOptions = {
+  // When a meta description is expected to change, also require og/twitter
+  // descriptions (when present) to follow it. Default: true.
+  checkRelatedDescriptions?: boolean;
+  // Compare expected values after collapsing whitespace (HTML renders runs of
+  // whitespace as one space). Default: false (exact match after trim).
+  collapseWhitespace?: boolean;
+};
+
+export type ManualSeoImprovementSpec = RegressionComparisonOptions & {
   websiteId: string;
   urls: string[];
   baseline: CrawlMetadataSnapshot;
@@ -57,7 +67,7 @@ export type ManualSeoImprovementSpec = {
   originalFindingRuleKey?: string;
 };
 
-export type PersistedRegressionCheckInput = {
+export type PersistedRegressionCheckInput = RegressionComparisonOptions & {
   websiteId: string;
   baselineCrawlId: string;
   verificationCrawlId: string;

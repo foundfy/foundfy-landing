@@ -323,7 +323,7 @@ export async function listVisibleActionsForWebsite(websiteId: string): Promise<A
     .from("actions")
     .select(ACTION_COLUMNS)
     .eq("website_id", websiteId)
-    .in("status", ["prepared", "awaiting_approval", "approved", "executed", "blocked"])
+    .in("status", ["prepared", "awaiting_approval", "approved", "executed", "published_externally", "blocked"])
     .order("created_at", { ascending: false });
 
   if (error) {
@@ -689,6 +689,7 @@ export async function insertActionVerification(input: {
   expectedValue: string | null;
   observedValue: string | null;
   evidenceSnapshot: ActionVerificationEvidenceSnapshot;
+  verificationType?: ActionVerificationRecord["verificationType"];
 }): Promise<ActionVerificationRecord> {
   const supabase = getSupabaseAdmin();
   const now = new Date().toISOString();
@@ -700,7 +701,7 @@ export async function insertActionVerification(input: {
       execution_attempt_id: input.executionAttemptId,
       crawl_run_id: input.crawlRunId,
       target_page_id: input.targetPageId,
-      verification_type: "update_meta_description",
+      verification_type: input.verificationType ?? "update_meta_description",
       status: input.status,
       expected_value: input.expectedValue,
       observed_value: input.observedValue,

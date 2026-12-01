@@ -30,7 +30,15 @@ import {
   ADAPTER_NOT_CONNECTED,
   CANCELLABLE_ACTION_STATUSES,
   EDITABLE_ACTION_STATUSES,
+  externalPublicationIdempotencyKey,
 } from "./config";
+import {
+  findExternalPublicationAttempt,
+  isExternalPublicationAttempt,
+  isExternalPublisher,
+  providerForPublisher,
+  publicationViewFor,
+} from "./external-publication";
 import {
   countActionAttempts,
   findActionAttemptByIdempotencyKey,
@@ -370,10 +378,11 @@ async function previewForWithGoal(
       : null;
   const frozenUnsafe = safety.run ? !(await frozenBeforeStillHolds(action)) : true;
   const unsafe = actionIsUnsafe(action, safety.run, safety.staleReason) || frozenUnsafe;
+  const adapterReady = await adapterReadyFor(action, safety.hostname);
   const availability = executeAvailability({
     status: action.status,
     unsafe,
-    adapterReady: await adapterReadyFor(action, safety.hostname),
+    adapterReady,
   });
 
   return toActionPreview({
@@ -399,9 +408,22 @@ async function previewForWithGoal(
           },
         },
     ...availability,
+    // Publication may make the Decision stale; the report is still allowed because
+    // VERIFY checks the exact approved value against a later crawl.
+    reportPublicationAvailable: action.status === "approved" && !adapterReady,
+    publication: await publicationViewFor(action),
     verification: await verificationViewFor(action),
     learning: await learningViewFor(action),
   });
+}
+
+function isHistoricalStatus(status: ActionRecord["status"]): boolean {
+  return (
+    status === "executed" ||
+    status === "published_externally" ||
+    status === "blocked" ||
+    status === "cancelled"
+  );
 }
 
 async function previewFor(
@@ -410,8 +432,7 @@ async function previewFor(
 ): Promise<ActionPreviewView> {
   const loaded = await loadCurrentRun({ websiteId: action.websiteId, sessionToken });
   const website = await getWebsiteById(action.websiteId);
-  const historical =
-    action.status === "executed" || action.status === "blocked" || action.status === "cancelled";
+  const historical = isHistoricalStatus(action.status);
   const run = action.decisionRunId
     ? await findDecisionRunById(action.websiteId, action.decisionRunId)
     : null;
@@ -558,8 +579,7 @@ export async function listActionsForWebsite(input: {
     const storedRun = action.decisionRunId
       ? await findDecisionRunById(action.websiteId, action.decisionRunId)
       : null;
-    const historical =
-      action.status === "executed" || action.status === "blocked" || action.status === "cancelled";
+    const historical = isHistoricalStatus(action.status);
     if (!storedRun && !historical) {
       continue;
     }
@@ -777,6 +797,85 @@ export async function cancelAction(input: {
   }
 
   return previewFor(cancelled, input.sessionToken);
+}
+
+/**
+ * ACT Step 1: the owner reports that an approved change is already live, published
+ * by the owner/team or by Foundfy by hand. Records who published it, who reported it
+ * and when, on an idempotent success attempt, then moves approved → published_externally.
+ * It never creates a verification and never publishes anything.
+ */
+export async function reportExternalPublication(input: {
+  websiteId: string;
+  sessionToken: string | null;
+  actionId: string;
+  publishedBy: unknown;
+}): Promise<ActionPreviewView> {
+  if (!isExternalPublisher(input.publishedBy)) {
+    throw new ActionError("invalid_publisher", "Choose who published this change.", 400);
+  }
+
+  const context = await requireObserveOwner(input);
+  const action = await findActionById({
+    websiteId: input.websiteId,
+    actionId: input.actionId,
+  });
+  if (!action) {
+    throw new ActionError("action_not_found", "Action not found.", 404);
+  }
+
+  const provider = providerForPublisher(input.publishedBy);
+  if (action.status === "published_externally") {
+    const reported = await findExternalPublicationAttempt(action);
+    if (reported?.provider === provider) {
+      return previewFor(action, input.sessionToken);
+    }
+    throw new ActionError("already_reported", "This change was already reported as published.");
+  }
+
+  if (action.status !== "approved") {
+    throw new ActionError("not_approved", "Only an approved change can be reported as published.");
+  }
+
+  const website = await getWebsiteById(input.websiteId);
+  if (await adapterReadyFor(action, website?.hostname ?? null)) {
+    throw new ActionError(
+      "adapter_available",
+      "Foundfy can apply this change itself. Use Apply instead of reporting it.",
+    );
+  }
+
+  // A report recorded by an earlier, interrupted call is reused (never duplicated).
+  const attempt =
+    (await findExternalPublicationAttempt(action)) ??
+    (await insertActionAttempt({
+      actionId: action.id,
+      attemptNumber: (await countActionAttempts(action.id)) + 1,
+      idempotencyKey: externalPublicationIdempotencyKey(action.id),
+      provider,
+      result: "success",
+      errorCode: null,
+      artifact: { publication: "external", reportedByOwnerId: context.owner.id },
+    }));
+  if (!isExternalPublicationAttempt(action, attempt) || attempt.provider !== provider) {
+    throw new ActionError("already_reported", "This change was already reported as published.");
+  }
+
+  const published = await updateAction({
+    id: action.id,
+    websiteId: input.websiteId,
+    expectedStatuses: ["approved"],
+    patch: { status: "published_externally" },
+  });
+  if (!published) {
+    const current = await findActionById({ websiteId: input.websiteId, actionId: input.actionId });
+    if (current?.status === "published_externally") {
+      return previewFor(current, input.sessionToken);
+    }
+    throw new ActionError("not_approved", "This change can no longer be reported as published.");
+  }
+
+  return previewFor(published, input.sessionToken);
 }
 
 export async function executeAction(input: {

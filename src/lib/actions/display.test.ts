@@ -20,6 +20,10 @@ import {
   ACTION_VERIFIED_COPY,
   ACTION_VERIFY_FRESH_CRAWL_COPY,
   ACTION_VERIFY_LABEL,
+  ACTION_PUBLISHED_BY_LABELS,
+  ACTION_REPORT_COPY,
+  actionReportConfirmCopy,
+  externalVerificationCopy,
   learningObservedCopy,
 } from "./display";
 import { ACTION_VERIFICATION_PLAN, TITLE_VERIFICATION_PLAN } from "./config";
@@ -103,5 +107,32 @@ describe("ACT display copy", () => {
     expect(observed).toContain("3 more visits from Google");
     expect(learnCopy).not.toMatch(/caused|this meta description increased|improved rankings|traffic/i);
     expect(ACTION_LEARN_OTHER_FACTORS_COPY).toContain("Other factors may also have contributed");
+  });
+});
+
+describe("ACT Step 1 external publication copy", () => {
+  it("never attributes an owner publication to Foundfy", () => {
+    expect(ACTION_STATUS_LABELS.published_externally).toBe("Published outside Foundfy");
+    expect(ACTION_PUBLISHED_BY_LABELS.owner).toMatch(/You or your team/);
+    expect(ACTION_PUBLISHED_BY_LABELS.owner).toMatch(/Foundfy did not publish/);
+    expect(ACTION_PUBLISHED_BY_LABELS.foundfy_manual).toMatch(/Foundfy, by hand/);
+    expect(actionReportConfirmCopy("owner", "meta_description")).toMatch(/you or your team published/);
+  });
+
+  it("separates a publication report from verification", () => {
+    expect(ACTION_REPORT_COPY).toMatch(/does not mark it as verified/);
+    expect(
+      externalVerificationCopy({ state: "inconclusive", field: "title", reason: null }),
+    ).toMatch(/does not mean the change is missing/);
+    expect(
+      externalVerificationCopy({
+        state: "not_verified",
+        field: "meta_description",
+        reason: "The canonical URL on this page changed after publication.",
+      }),
+    ).toBe("Not verified — The canonical URL on this page changed after publication.");
+    expect(externalVerificationCopy({ state: "verified", field: "title", reason: null })).toMatch(
+      /live page title matches the approved change/,
+    );
   });
 });

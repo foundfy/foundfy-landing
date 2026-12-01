@@ -89,6 +89,7 @@ import {
   getActionPreview,
   listActionsForWebsite,
   prepareAction,
+  reportExternalPublication,
   updateActionProposal,
 } from "./lifecycle";
 
@@ -1450,6 +1451,368 @@ describe("ACT v0 lifecycle", () => {
       }),
     );
   });
+  });
+
+  describe("ACT Step 1 external publication report", () => {
+    const APPROVED_VALUE = "Guía práctica para empezar con la pintura.";
+
+    function approvedExternalAction(overrides: Record<string, unknown> = {}) {
+      return {
+        ...preparedAction(),
+        status: "approved" as const,
+        proposedValue: APPROVED_VALUE,
+        mutationSpec: {
+          targetUrl: preparedAction().targetPageUrl,
+          field: "meta_description" as const,
+          before: null,
+          after: APPROVED_VALUE,
+        },
+        approvedByOwnerId: "owner-1",
+        approvedAt: "2026-09-26T01:00:00.000Z",
+        ...overrides,
+      };
+    }
+
+    function externalAttempt(provider: string, overrides: Record<string, unknown> = {}) {
+      return {
+        id: "attempt-external",
+        actionId: "action-1",
+        attemptNumber: 2,
+        idempotencyKey: "action-1:external-publication",
+        provider,
+        result: "success" as const,
+        errorCode: null,
+        artifact: { publication: "external", reportedByOwnerId: "owner-1" },
+        createdAt: "2026-09-27T10:00:00.000Z",
+        finishedAt: "2026-09-27T10:00:00.000Z",
+        ...overrides,
+      };
+    }
+
+    // Stateful store: the action row and the attempt the report writes.
+    function useStore(initial: ReturnType<typeof approvedExternalAction>, attempt: unknown = null) {
+      let action: Record<string, unknown> = initial;
+      let stored: unknown = attempt;
+      findActionByIdMock.mockImplementation(async () => action);
+      findActionAttemptByIdempotencyKeyMock.mockImplementation(async () => stored);
+      insertActionAttemptMock.mockImplementation(async (input: Record<string, unknown>) => {
+        // Mirrors insertActionAttempt: a unique idempotency_key conflict returns the existing row.
+        if (stored && (stored as { idempotencyKey?: string }).idempotencyKey === input.idempotencyKey) {
+          return stored;
+        }
+        stored = {
+          ...externalAttempt(String(input.provider)),
+          provider: input.provider,
+          artifact: input.artifact,
+          idempotencyKey: input.idempotencyKey,
+        };
+        return stored;
+      });
+      updateActionMock.mockImplementation(
+        async (input: { expectedStatuses: string[]; patch: Record<string, unknown> }) => {
+          if (!input.expectedStatuses.includes(String(action.status))) {
+            return null;
+          }
+          action = { ...action, ...input.patch };
+          return action;
+        },
+      );
+      return { current: () => action };
+    }
+
+    it("rejects an unknown publisher before touching any record", async () => {
+      await expect(
+        reportExternalPublication({
+          websiteId: WEBSITE_ID,
+          sessionToken: SESSION,
+          actionId: "action-1",
+          publishedBy: "cms",
+        }),
+      ).rejects.toMatchObject({ code: "invalid_publisher", status: 400 });
+      expect(requireObserveOwnerMock).not.toHaveBeenCalled();
+      expect(insertActionAttemptMock).not.toHaveBeenCalled();
+      expect(updateActionMock).not.toHaveBeenCalled();
+    });
+
+    it("denies a report without an owner session", async () => {
+      requireObserveOwnerMock.mockRejectedValue(new ObserveAuthError(401, "Owner session required."));
+
+      await expect(
+        reportExternalPublication({
+          websiteId: WEBSITE_ID,
+          sessionToken: null,
+          actionId: "action-1",
+          publishedBy: "owner",
+        }),
+      ).rejects.toBeInstanceOf(ObserveAuthError);
+      expect(findActionByIdMock).not.toHaveBeenCalled();
+      expect(insertActionAttemptMock).not.toHaveBeenCalled();
+    });
+
+    it("only finds the action inside the owner's website", async () => {
+      findActionByIdMock.mockResolvedValue(null);
+
+      await expect(
+        reportExternalPublication({
+          websiteId: WEBSITE_ID,
+          sessionToken: SESSION,
+          actionId: "action-1",
+          publishedBy: "owner",
+        }),
+      ).rejects.toMatchObject({ code: "action_not_found", status: 404 });
+      expect(findActionByIdMock).toHaveBeenCalledWith({ websiteId: WEBSITE_ID, actionId: "action-1" });
+      expect(insertActionAttemptMock).not.toHaveBeenCalled();
+    });
+
+    it.each(["prepared", "awaiting_approval", "cancelled", "blocked", "executed"] as const)(
+      "refuses to report a %s change as published",
+      async (status) => {
+        useStore(approvedExternalAction({ status }));
+
+        await expect(
+          reportExternalPublication({
+            websiteId: WEBSITE_ID,
+            sessionToken: SESSION,
+            actionId: "action-1",
+            publishedBy: "owner",
+          }),
+        ).rejects.toMatchObject({ code: "not_approved" });
+        expect(insertActionAttemptMock).not.toHaveBeenCalled();
+        expect(updateActionMock).not.toHaveBeenCalled();
+      },
+    );
+
+    it("keeps the foundfy.me GitHub adapter as the only path when it is connected", async () => {
+      useStore(foundfyApprovedAction());
+      getWebsiteByIdMock.mockResolvedValue({ id: WEBSITE_ID, hostname: "www.foundfy.me" });
+      readGitHubAppConfigMock.mockReturnValue(githubConfig());
+
+      await expect(
+        reportExternalPublication({
+          websiteId: WEBSITE_ID,
+          sessionToken: SESSION,
+          actionId: "action-1",
+          publishedBy: "owner",
+        }),
+      ).rejects.toMatchObject({ code: "adapter_available" });
+      expect(insertActionAttemptMock).not.toHaveBeenCalled();
+      expect(updateActionMock).not.toHaveBeenCalled();
+      expect(commitHomepageDescriptionMock).not.toHaveBeenCalled();
+    });
+
+    it("records who published it, who reported it and keeps the approved change unchanged", async () => {
+      const store = useStore(approvedExternalAction());
+      countActionAttemptsMock.mockResolvedValue(1);
+
+      const preview = await reportExternalPublication({
+        websiteId: WEBSITE_ID,
+        sessionToken: SESSION,
+        actionId: "action-1",
+        publishedBy: "owner",
+      });
+
+      expect(insertActionAttemptMock).toHaveBeenCalledWith({
+        actionId: "action-1",
+        attemptNumber: 2,
+        idempotencyKey: "action-1:external-publication",
+        provider: "owner_published",
+        result: "success",
+        errorCode: null,
+        artifact: { publication: "external", reportedByOwnerId: "owner-1" },
+      });
+      expect(updateActionMock).toHaveBeenCalledTimes(1);
+      expect(updateActionMock).toHaveBeenCalledWith({
+        id: "action-1",
+        websiteId: WEBSITE_ID,
+        expectedStatuses: ["approved"],
+        patch: { status: "published_externally" },
+      });
+      expect(store.current()).toMatchObject({
+        status: "published_externally",
+        proposedValue: APPROVED_VALUE,
+        mutationSpec: { after: APPROVED_VALUE },
+        approvedByOwnerId: "owner-1",
+        approvedAt: "2026-09-26T01:00:00.000Z",
+      });
+      expect(preview.status).toBe("published_externally");
+      expect(preview.publication).toEqual({
+        publishedBy: "owner",
+        reportedAt: "2026-09-27T10:00:00.000Z",
+      });
+      expect(preview.reportPublicationAvailable).toBe(false);
+      expect(preview.executeAvailable).toBe(false);
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(commitHomepageDescriptionMock).not.toHaveBeenCalled();
+    });
+
+    it("records a manual Foundfy publication as foundfy_manual, never as an adapter execution", async () => {
+      useStore(approvedExternalAction());
+
+      const preview = await reportExternalPublication({
+        websiteId: WEBSITE_ID,
+        sessionToken: SESSION,
+        actionId: "action-1",
+        publishedBy: "foundfy_manual",
+      });
+
+      expect(insertActionAttemptMock).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: "foundfy_manual", result: "success" }),
+      );
+      expect(preview.status).toBe("published_externally");
+      expect(preview.status).not.toBe("executed");
+      expect(preview.publication?.publishedBy).toBe("foundfy_manual");
+    });
+
+    it("allows the report when publication made the Decision stale", async () => {
+      useStore(approvedExternalAction());
+      findLatestCompletedDecisionRunMock.mockResolvedValue({ ...run(), id: "run-2", crawlRunId: "crawl-2" });
+
+      const preview = await reportExternalPublication({
+        websiteId: WEBSITE_ID,
+        sessionToken: SESSION,
+        actionId: "action-1",
+        publishedBy: "owner",
+      });
+
+      expect(preview.status).toBe("published_externally");
+      expect(updateActionMock).not.toHaveBeenCalledWith(
+        expect.objectContaining({ patch: { status: "blocked" } }),
+      );
+    });
+
+    it("is idempotent when the same report is sent again", async () => {
+      useStore(
+        approvedExternalAction({ status: "published_externally" }),
+        externalAttempt("owner_published"),
+      );
+
+      const preview = await reportExternalPublication({
+        websiteId: WEBSITE_ID,
+        sessionToken: SESSION,
+        actionId: "action-1",
+        publishedBy: "owner",
+      });
+
+      expect(preview.status).toBe("published_externally");
+      expect(insertActionAttemptMock).not.toHaveBeenCalled();
+      expect(updateActionMock).not.toHaveBeenCalled();
+    });
+
+    it("refuses to change who published an already reported change", async () => {
+      useStore(
+        approvedExternalAction({ status: "published_externally" }),
+        externalAttempt("owner_published"),
+      );
+
+      await expect(
+        reportExternalPublication({
+          websiteId: WEBSITE_ID,
+          sessionToken: SESSION,
+          actionId: "action-1",
+          publishedBy: "foundfy_manual",
+        }),
+      ).rejects.toMatchObject({ code: "already_reported" });
+      expect(insertActionAttemptMock).not.toHaveBeenCalled();
+      expect(updateActionMock).not.toHaveBeenCalled();
+    });
+
+    it("completes an interrupted report without writing a second attempt", async () => {
+      const store = useStore(approvedExternalAction(), externalAttempt("owner_published"));
+
+      await reportExternalPublication({
+        websiteId: WEBSITE_ID,
+        sessionToken: SESSION,
+        actionId: "action-1",
+        publishedBy: "owner",
+      });
+
+      expect(insertActionAttemptMock).not.toHaveBeenCalled();
+      expect(store.current().status).toBe("published_externally");
+    });
+
+    it("does not reuse an interrupted report from a different publisher", async () => {
+      const store = useStore(approvedExternalAction(), externalAttempt("foundfy_manual"));
+
+      await expect(
+        reportExternalPublication({
+          websiteId: WEBSITE_ID,
+          sessionToken: SESSION,
+          actionId: "action-1",
+          publishedBy: "owner",
+        }),
+      ).rejects.toMatchObject({ code: "already_reported" });
+      expect(updateActionMock).not.toHaveBeenCalled();
+      expect(store.current().status).toBe("approved");
+    });
+
+    it("ignores a GitHub success attempt that happens to share the action", async () => {
+      useStore(
+        approvedExternalAction(),
+        externalAttempt("github", { artifact: githubArtifact() }),
+      );
+
+      await expect(
+        reportExternalPublication({
+          websiteId: WEBSITE_ID,
+          sessionToken: SESSION,
+          actionId: "action-1",
+          publishedBy: "owner",
+        }),
+      ).rejects.toMatchObject({ code: "already_reported" });
+      expect(updateActionMock).not.toHaveBeenCalled();
+    });
+
+    it("does not claim publication when the change was cancelled concurrently", async () => {
+      const store = useStore(approvedExternalAction());
+      updateActionMock.mockImplementation(async () => null);
+      findActionByIdMock
+        .mockResolvedValueOnce(store.current())
+        .mockResolvedValue({ ...store.current(), status: "cancelled" });
+
+      await expect(
+        reportExternalPublication({
+          websiteId: WEBSITE_ID,
+          sessionToken: SESSION,
+          actionId: "action-1",
+          publishedBy: "owner",
+        }),
+      ).rejects.toMatchObject({ code: "not_approved" });
+    });
+
+    it("offers the report on an approved change without a site connection", async () => {
+      useStore(approvedExternalAction());
+
+      const preview = await getActionPreview({
+        websiteId: WEBSITE_ID,
+        sessionToken: SESSION,
+        actionId: "action-1",
+      });
+
+      expect(preview.reportPublicationAvailable).toBe(true);
+      expect(preview.publication).toBeNull();
+    });
+
+    it("keeps reported publications in history after Google evidence IDs are cleared", async () => {
+      useStore(approvedExternalAction(), externalAttempt("owner_published"));
+      findLatestCompletedDecisionRunMock.mockResolvedValue({ ...run(), id: "run-2" });
+      listVisibleActionsForWebsiteMock.mockResolvedValue([
+        approvedExternalAction({
+          status: "published_externally",
+          decisionId: null,
+          decisionRunId: null,
+          gscSyncId: null,
+        }),
+      ]);
+
+      const { actions } = await listActionsForWebsite({ websiteId: WEBSITE_ID, sessionToken: SESSION });
+
+      expect(actions).toHaveLength(1);
+      expect(actions[0]).toMatchObject({
+        status: "published_externally",
+        publication: { publishedBy: "owner" },
+        reportPublicationAvailable: false,
+      });
+    });
   });
 });
 

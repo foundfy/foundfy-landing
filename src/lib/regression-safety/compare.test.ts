@@ -589,3 +589,88 @@ describe("manual SEO regression safety", () => {
     });
   });
 });
+
+describe("comparison options (ACT external publications)", () => {
+  const URL = "https://www.example.com/es/guia";
+  const APPROVED = "Guía práctica para empezar con la pintura.";
+
+  function page(input: { meta: string | null; ogDescription?: string | null }): PageMetadataEvidence {
+    return {
+      requestedUrl: URL,
+      finalUrl: URL,
+      statusCode: 200,
+      fields: {
+        ...emptyPageFields("collected"),
+        title: { presence: "present", value: "Guía | Example" },
+        meta_description:
+          input.meta == null ? { presence: "absent", value: null } : { presence: "present", value: input.meta },
+        canonical: { presence: "present", value: URL },
+        og_description:
+          input.ogDescription == null
+            ? { presence: "absent", value: null }
+            : { presence: "present", value: input.ogDescription },
+      },
+    };
+  }
+
+  function spec(after: PageMetadataEvidence, options: Partial<ManualSeoImprovementSpec> = {}) {
+    return {
+      websiteId: WEBSITE_A,
+      urls: [URL],
+      baseline: snapshot({
+        crawlRunId: "baseline",
+        completedAt: "2026-11-18T10:00:00.000Z",
+        pages: [page({ meta: null, ogDescription: "Antigua" })],
+      }),
+      verification: snapshot({
+        crawlRunId: "verification",
+        completedAt: "2026-11-21T10:00:00.000Z",
+        pages: [after],
+      }),
+      expectedChanges: [{ url: URL, field: "meta_description" as const, after: APPROVED }],
+      preserveFields: ["canonical" as const, "robots_meta" as const],
+      ...options,
+    };
+  }
+
+  it("keeps requiring og/twitter descriptions to follow the meta by default", () => {
+    const report = evaluateManualSeoRegression(spec(page({ meta: APPROVED, ogDescription: "Antigua" })));
+
+    expect(report.verdict).toBe("fail");
+    expect(report.checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ field: "og_description", role: "related", result: "fail" }),
+      ]),
+    );
+  });
+
+  it("can verify only the approved meta description when related descriptions are out of scope", () => {
+    const report = evaluateManualSeoRegression(
+      spec(page({ meta: APPROVED, ogDescription: "Antigua" }), { checkRelatedDescriptions: false }),
+    );
+
+    expect(report.verdict).toBe("pass");
+    expect(report.checks.some((check) => check.role === "related")).toBe(false);
+  });
+
+  it("keeps exact matching by default and can ignore whitespace-only differences", () => {
+    const spaced = page({ meta: `Guía práctica  para\n empezar con la pintura.` });
+
+    expect(evaluateManualSeoRegression(spec(spaced, { checkRelatedDescriptions: false })).verdict).toBe(
+      "fail",
+    );
+    expect(
+      evaluateManualSeoRegression(
+        spec(spaced, { checkRelatedDescriptions: false, collapseWhitespace: true }),
+      ).verdict,
+    ).toBe("pass");
+  });
+
+  it("still fails a different value when whitespace is collapsed", () => {
+    const report = evaluateManualSeoRegression(
+      spec(page({ meta: "Otra descripción." }), { checkRelatedDescriptions: false, collapseWhitespace: true }),
+    );
+
+    expect(report.verdict).toBe("fail");
+  });
+});
