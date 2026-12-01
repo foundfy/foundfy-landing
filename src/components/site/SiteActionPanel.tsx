@@ -55,7 +55,21 @@ import {
   ACTION_VERIFY_FRESH_CRAWL_COPY,
   ACTION_VERIFY_HEADING,
   ACTION_VERIFY_LABEL,
+  ACTION_VERIFY_READY_COPY,
   ACTION_WHY_HEADING,
+  ACTION_PUBLISHED_BY_HEADING,
+  ACTION_PUBLISHED_BY_LABELS,
+  actionReportedOnCopy,
+  ACTION_REPORT_BACK_LABEL,
+  ACTION_REPORT_CONFIRM_LABEL,
+  ACTION_REPORT_COPY,
+  ACTION_REPORT_FOUNDFY_LABEL,
+  ACTION_REPORT_HEADING,
+  ACTION_REPORT_OWNER_LABEL,
+  actionExpectedHeading,
+  actionObservedHeading,
+  actionReportConfirmCopy,
+  externalVerificationCopy,
   formatLearningRange,
   learningObservedCopy,
 } from "@/lib/actions/display";
@@ -64,7 +78,7 @@ import { formatEvidenceDate } from "@/lib/gsc/window";
 import { ACTION_PROPOSED_VALUE_MAX_LENGTH } from "@/lib/actions/config";
 import { actionSafetyState, canOfferExecute } from "@/lib/actions/history";
 import { titleGroupContextFromAction } from "@/lib/actions/title-group";
-import type { ActionPreviewView } from "@/lib/actions/types";
+import type { ActionPreviewView, ExternalPublisher } from "@/lib/actions/types";
 import type { DecisionView } from "@/lib/decisions/types";
 import styles from "./SitePageView.module.css";
 
@@ -107,9 +121,11 @@ export default function SiteActionPanel({
   const [draft, setDraft] = useState(action?.proposedValue ?? "");
   const [isWorking, setIsWorking] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [pendingReport, setPendingReport] = useState<ExternalPublisher | null>(null);
 
   useEffect(() => {
     setDraft(action?.proposedValue ?? "");
+    setPendingReport(null);
   }, [action?.id, action?.proposedValue]);
 
   async function request(
@@ -185,6 +201,28 @@ export default function SiteActionPanel({
         method: "POST",
       });
       setDraft(next.proposedValue ?? "");
+      onActionChange(next);
+    } catch (error) {
+      setErrorMessage(error instanceof Error ? error.message : ACTION_ERROR_COPY);
+    } finally {
+      setIsWorking(false);
+    }
+  }
+
+  async function reportPublished(publishedBy: ExternalPublisher) {
+    if (!action) {
+      return;
+    }
+
+    setIsWorking(true);
+    setErrorMessage(null);
+    try {
+      const next = await request(`/api/websites/${websiteId}/actions/${action.id}/published`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ publishedBy }),
+      });
+      setPendingReport(null);
       onActionChange(next);
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : ACTION_ERROR_COPY);
@@ -282,6 +320,7 @@ export default function SiteActionPanel({
   const editable = action.status === "prepared" || action.status === "awaiting_approval";
   const safety = actionSafetyState(action);
   const verification = action.verification;
+  const publishedOutside = action.status === "published_externally";
   const groupContext = titleGroupContextFromAction(action.evidenceRefs);
   const groupCopy =
     action.actionType === "update_page_title" && groupContext
@@ -294,6 +333,8 @@ export default function SiteActionPanel({
   const safetyCopy =
     action.status === "blocked"
       ? ACTION_BLOCKED_COPY
+      : publishedOutside
+        ? null
       : action.status === "executed"
         ? ACTION_EXECUTED_COPY
         : action.executeBlockedReason === "unsafe_stale"
@@ -322,6 +363,18 @@ export default function SiteActionPanel({
         <div className={styles.decisionWhyBlock}>
           <p className={styles.decisionWhyLabel}>{ACTION_SAFETY_HEADING}</p>
           <p className={styles.understandingCopy}>{ACTION_SAFETY_LABELS[safety]}</p>
+        </div>
+      ) : null}
+
+      {action.publication ? (
+        <div className={styles.decisionWhyBlock}>
+          <p className={styles.decisionWhyLabel}>{ACTION_PUBLISHED_BY_HEADING}</p>
+          <p className={styles.understandingCopy}>
+            {ACTION_PUBLISHED_BY_LABELS[action.publication.publishedBy]}
+          </p>
+          <p className={styles.understandingCopy}>
+            {actionReportedOnCopy(action.publication.reportedAt)}
+          </p>
         </div>
       ) : null}
 
@@ -386,19 +439,35 @@ export default function SiteActionPanel({
         <p className={styles.understandingCopy}>{action.verificationPlan}</p>
       </div>
 
-      {action.status === "executed" ? (
+      {action.status === "executed" || publishedOutside ? (
         <div className={styles.decisionWhyBlock}>
           <p className={styles.decisionWhyLabel}>{ACTION_VERIFICATION_STATE_HEADING}</p>
           {verification?.state === "fresh_crawl_required" ? (
             <p className={styles.understandingCopy}>{ACTION_VERIFY_FRESH_CRAWL_COPY}</p>
           ) : null}
-          {verification?.state === "verified" ? (
+          {publishedOutside && verification?.state === "ready" ? (
+            <p className={styles.understandingCopy}>{ACTION_VERIFY_READY_COPY}</p>
+          ) : null}
+          {publishedOutside &&
+          verification &&
+          (verification.state === "verified" ||
+            verification.state === "not_verified" ||
+            verification.state === "inconclusive") ? (
+            <p className={styles.understandingCopy}>
+              {externalVerificationCopy({
+                state: verification.state,
+                field: action.field,
+                reason: verification.reason,
+              })}
+            </p>
+          ) : null}
+          {!publishedOutside && verification?.state === "verified" ? (
             <p className={styles.understandingCopy}>{ACTION_VERIFIED_COPY}</p>
           ) : null}
-          {verification?.state === "not_verified" ? (
+          {!publishedOutside && verification?.state === "not_verified" ? (
             <p className={styles.understandingCopy}>{ACTION_NOT_VERIFIED_COPY}</p>
           ) : null}
-          {verification?.state === "inconclusive" ? (
+          {!publishedOutside && verification?.state === "inconclusive" ? (
             <p className={styles.understandingCopy}>{ACTION_INCONCLUSIVE_COPY}</p>
           ) : null}
           {verification &&
@@ -406,11 +475,15 @@ export default function SiteActionPanel({
             verification.state === "not_verified" ||
             verification.state === "inconclusive") ? (
             <>
-              <p className={styles.decisionWhyLabel}>{ACTION_EXPECTED_HEADING}</p>
+              <p className={styles.decisionWhyLabel}>
+                {publishedOutside ? actionExpectedHeading(action.field) : ACTION_EXPECTED_HEADING}
+              </p>
               <p className={styles.understandingCopy}>
                 {currentValueLabel(verification.expectedValue)}
               </p>
-              <p className={styles.decisionWhyLabel}>{ACTION_OBSERVED_HEADING}</p>
+              <p className={styles.decisionWhyLabel}>
+                {publishedOutside ? actionObservedHeading(action.field) : ACTION_OBSERVED_HEADING}
+              </p>
               <p className={styles.understandingCopy}>
                 {currentValueLabel(verification.observedValue)}
               </p>
@@ -529,6 +602,56 @@ export default function SiteActionPanel({
         </div>
       ) : null}
 
+      {action.reportPublicationAvailable ? (
+        <div className={styles.decisionWhyBlock}>
+          <p className={styles.decisionWhyLabel}>{ACTION_REPORT_HEADING}</p>
+          <p className={styles.understandingCopy}>
+            {pendingReport ? actionReportConfirmCopy(pendingReport, action.field) : ACTION_REPORT_COPY}
+          </p>
+          <div className={styles.interpretationActions}>
+            {pendingReport ? (
+              <>
+                <button
+                  type="button"
+                  className={styles.scanButton}
+                  disabled={isWorking}
+                  onClick={() => void reportPublished(pendingReport)}
+                >
+                  {isWorking ? "Saving…" : ACTION_REPORT_CONFIRM_LABEL}
+                </button>
+                <button
+                  type="button"
+                  className={styles.textButton}
+                  disabled={isWorking}
+                  onClick={() => setPendingReport(null)}
+                >
+                  {ACTION_REPORT_BACK_LABEL}
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className={styles.scanButton}
+                  disabled={isWorking}
+                  onClick={() => setPendingReport("owner")}
+                >
+                  {ACTION_REPORT_OWNER_LABEL}
+                </button>
+                <button
+                  type="button"
+                  className={styles.scanButton}
+                  disabled={isWorking}
+                  onClick={() => setPendingReport("foundfy_manual")}
+                >
+                  {ACTION_REPORT_FOUNDFY_LABEL}
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      ) : null}
+
       <div className={styles.interpretationActions}>
         {editable ? (
           <>
@@ -570,7 +693,7 @@ export default function SiteActionPanel({
             {isWorking ? "Checking…" : ACTION_VERIFY_LABEL}
           </button>
         ) : null}
-        {action.status !== "blocked" && action.status !== "executed" ? (
+        {action.status !== "blocked" && action.status !== "executed" && !publishedOutside ? (
           <button
             type="button"
             className={styles.textButton}

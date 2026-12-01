@@ -43,3 +43,11 @@ describe("executeAvailability", () => {
     });
   });
 });
+
+describe("executeAvailability for external publications", () => {
+  it("never offers Execute on a change already published outside Foundfy", () => {
+    expect(
+      executeAvailability({ status: "published_externally", unsafe: false, adapterReady: true }),
+    ).toEqual({ executeAvailable: false, executeBlockedReason: null });
+  });
+});

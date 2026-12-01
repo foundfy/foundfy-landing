@@ -1,5 +1,5 @@
 import type { SupportedActionType } from "@/lib/decisions/supported-action";
-import type { ActionField } from "./types";
+import type { ActionField, ActionStatus, ExternalPublisher } from "./types";
 
 export const ACTION_PREPARE_LABEL = "Prepare this change";
 export const ACTION_SAVE_DRAFT_LABEL = "Save draft";
@@ -49,14 +49,12 @@ export function actionProposedLabel(field: ActionField): string {
   return field === "title" ? ACTION_PROPOSED_TITLE_LABEL : ACTION_PROPOSED_LABEL;
 }
 
-export const ACTION_STATUS_LABELS: Record<
-  "prepared" | "awaiting_approval" | "approved" | "executed" | "cancelled" | "blocked",
-  string
-> = {
+export const ACTION_STATUS_LABELS: Record<ActionStatus, string> = {
   prepared: "Prepared",
   awaiting_approval: "Awaiting approval",
   approved: "Approved",
   executed: "Executed",
+  published_externally: "Published outside Foundfy",
   cancelled: "Cancelled",
   blocked: "Blocked",
 };
@@ -67,7 +65,64 @@ export const ACTION_SAFETY_LABELS = {
   unsafe_stale: "No longer safe",
   blocked: "Blocked",
   executed: "Executed",
+  published_externally: "Published outside Foundfy",
 } as const;
+
+// ACT Step 1: approved changes published outside Foundfy.
+export const ACTION_REPORT_HEADING = "Already published?";
+export const ACTION_REPORT_COPY =
+  "If this exact change is already live on your site, tell Foundfy who published it. Foundfy will then check the live page in a new scan. Reporting it does not mark it as verified.";
+export const ACTION_REPORT_OWNER_LABEL = "I or my team published it";
+export const ACTION_REPORT_FOUNDFY_LABEL = "Foundfy published it for me";
+export const ACTION_REPORT_CONFIRM_LABEL = "Confirm";
+export const ACTION_REPORT_BACK_LABEL = "Back";
+// Owner-attested provenance: Foundfy records what the owner reported, it does not
+// authenticate who published the change.
+export const ACTION_PUBLISHED_BY_HEADING = "Reported by you";
+export const ACTION_PUBLISHED_BY_LABELS: Record<ExternalPublisher, string> = {
+  owner: "You or your team published it (as you reported; Foundfy did not publish this change)",
+  foundfy_manual: "Foundfy published it by hand for you (as you reported)",
+};
+
+export function actionReportedOnCopy(reportedAt: string): string {
+  return `Reported on ${new Date(reportedAt).toLocaleString("en-US")}`;
+}
+export const ACTION_VERIFY_READY_COPY =
+  "Not verified yet. A scan finished after this change was reported; check verification to compare it with the approved change.";
+
+export function actionReportConfirmCopy(publishedBy: ExternalPublisher, field: ActionField): string {
+  const subject = field === "title" ? "page title" : "meta description";
+  return publishedBy === "owner"
+    ? `Confirm that you or your team published exactly the approved ${subject} on this page.`
+    : `Confirm that Foundfy published exactly the approved ${subject} on this page for you.`;
+}
+
+export function actionExpectedHeading(field: ActionField): string {
+  return field === "title" ? "Expected title" : ACTION_EXPECTED_HEADING;
+}
+
+export function actionObservedHeading(field: ActionField): string {
+  return field === "title" ? "Observed title" : ACTION_OBSERVED_HEADING;
+}
+
+export function externalVerificationCopy(input: {
+  state: "verified" | "not_verified" | "inconclusive";
+  field: ActionField;
+  reason: string | null | undefined;
+}): string {
+  const subject = input.field === "title" ? "page title" : "meta description";
+  if (input.state === "verified") {
+    const others =
+      input.field === "title"
+        ? "the canonical, robots or social image tags"
+        : "the page title, canonical, robots or social image tags";
+    return `Verified — Foundfy re-checked the page and confirmed the live ${subject} matches the approved change, with no unapproved change to ${others}.`;
+  }
+  if (input.state === "not_verified") {
+    return `Not verified — ${input.reason ?? `the live ${subject} does not match the approved change.`}`;
+  }
+  return `Inconclusive — ${input.reason ?? "Foundfy could not check this page in the latest scan."} This does not mean the change is missing.`;
+}
 export const ACTION_ERROR_COPY = "Foundfy couldn't prepare this change right now.";
 export const ACTION_APPROVED_COPY = "Approved. Foundfy can apply this change.";
 export const ACTION_EXECUTED_COPY =

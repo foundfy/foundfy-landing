@@ -11,6 +11,7 @@ import {
   type VerificationCrawlSnapshot,
 } from "./db";
 import { pageWasFetchedSuccessfully, evaluateMetaDescriptionVerification, pageUrlsEquivalent } from "./verification";
+import { externalVerificationViewFor, verifyExternalPublication } from "./external-publication";
 import { ActionError, type ActionRecord, type ActionVerificationRecord, type ActionVerificationView } from "./types";
 
 function executionBoundaryIso(attempt: { finishedAt: string | null; createdAt: string }): string {
@@ -25,6 +26,10 @@ function pageMatchesTarget(
 }
 
 export async function verificationViewFor(action: ActionRecord): Promise<ActionVerificationView | null> {
+  if (action.status === "published_externally") {
+    return externalVerificationViewFor(action);
+  }
+
   if (action.status !== "executed" || action.actionType !== "update_meta_description") {
     return null;
   }
@@ -96,6 +101,10 @@ export async function verifyAction(input: {
   });
   if (!action) {
     throw new ActionError("action_not_found", "Action not found.", 404);
+  }
+
+  if (action.status === "published_externally") {
+    return verifyExternalPublication(action);
   }
 
   if (action.status !== "executed") {

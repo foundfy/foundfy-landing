@@ -6,11 +6,18 @@ export const ACTION_STATUSES = [
   "awaiting_approval",
   "approved",
   "executed",
+  // Approved change reported as published outside Foundfy (owner or Foundfy by hand).
+  // A report, not a verification: VERIFY records what Foundfy actually observed.
+  "published_externally",
   "cancelled",
   "blocked",
 ] as const;
 
 export type ActionStatus = (typeof ACTION_STATUSES)[number];
+
+export const EXTERNAL_PUBLISHERS = ["owner", "foundfy_manual"] as const;
+
+export type ExternalPublisher = (typeof EXTERNAL_PUBLISHERS)[number];
 
 export const ACTION_ATTEMPT_RESULTS = ["success", "failure", "ambiguous"] as const;
 
@@ -38,6 +45,9 @@ export const ACTION_ERROR_CODES = [
   "not_executed",
   "fresh_crawl_required",
   "invalid_review_outcome",
+  "already_reported",
+  "adapter_available",
+  "invalid_publisher",
 ] as const;
 
 export type ActionErrorCode = (typeof ACTION_ERROR_CODES)[number];
@@ -84,6 +94,9 @@ export type ActionExecutionArtifact = {
   recovered?: boolean;
   deploymentObserved?: boolean;
   deploymentObservedAt?: string | null;
+  // External publication report (ACT Step 1). Who published is the attempt provider.
+  publication?: "external";
+  reportedByOwnerId?: string;
 };
 
 export type ActionRecord = {
@@ -156,8 +169,16 @@ export type ActionPreviewView = {
   approvedAt: string | null;
   executeAvailable: boolean;
   executeBlockedReason: ExecuteBlockedReason;
+  // True when the owner can report this approved change as published outside Foundfy.
+  reportPublicationAvailable: boolean;
+  publication: ActionPublicationView | null;
   verification: ActionVerificationView | null;
   learning: ActionLearningView | null;
+};
+
+export type ActionPublicationView = {
+  publishedBy: ExternalPublisher;
+  reportedAt: string;
 };
 
 export const ACTION_VERIFICATION_STATUSES = ["verified", "not_verified", "inconclusive"] as const;
@@ -176,6 +197,20 @@ export type ActionVerificationEvidenceSnapshot = {
   missingMetaObservationId?: string | null;
   missingMetaPresent?: boolean;
   fetchedSuccessfully?: boolean;
+  // External publication verification (regression comparison against the baseline crawl).
+  kind?: "external_publication";
+  verdict?: "pass" | "fail" | "not_verified";
+  baselineCrawlId?: string;
+  summary?: string;
+  reason?: string | null;
+  // Other approved + published changes on the same page the comparison could accept.
+  concurrentApprovedChanges?: Array<{ actionId: string; field: string }>;
+  checks?: Array<{
+    field: string;
+    role: string;
+    outcome: string;
+    result: string;
+  }>;
 };
 
 export type ActionVerificationRecord = {
@@ -202,6 +237,8 @@ export type ActionVerificationView = {
   verifiedAt: string | null;
   crawlRunId: string | null;
   crawlCompletedAt: string | null;
+  // Why the latest external publication check was not verified (owner-facing).
+  reason?: string | null;
 };
 
 export const ACTION_LEARNING_OUTCOMES = [

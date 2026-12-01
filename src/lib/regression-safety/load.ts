@@ -116,6 +116,9 @@ export async function evaluatePersistedManualSeoRegression(
     expectedChanges: input.expectedChanges,
     preserveFields: input.preserveFields,
     originalFindingRuleKey: input.originalFindingRuleKey,
+    checkRelatedDescriptions: input.checkRelatedDescriptions,
+    collapseWhitespace: input.collapseWhitespace,
+    approvedConcurrentChanges: input.approvedConcurrentChanges,
     baseline: snapshotFromPersistedRows(baselineRun, baselinePages, baselineFindings),
     verification: snapshotFromPersistedRows(
       verificationRun,

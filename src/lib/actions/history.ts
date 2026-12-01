@@ -13,13 +13,24 @@ export function canOfferExecute(
 
 export function actionSafetyState(
   action: Pick<ActionPreviewView, "status" | "executeAvailable" | "executeBlockedReason">,
-): "executable" | "adapter_not_connected" | "unsafe_stale" | "blocked" | "executed" | null {
+):
+  | "executable"
+  | "adapter_not_connected"
+  | "unsafe_stale"
+  | "blocked"
+  | "executed"
+  | "published_externally"
+  | null {
   if (action.status === "blocked") {
     return "blocked";
   }
 
   if (action.status === "executed") {
     return "executed";
+  }
+
+  if (action.status === "published_externally") {
+    return "published_externally";
   }
 
   if (action.status !== "approved") {

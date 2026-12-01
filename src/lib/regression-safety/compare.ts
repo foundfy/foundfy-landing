@@ -60,6 +60,10 @@ function findingOnUrl(
   });
 }
 
+function collapseWhitespace(value: string | null): string | null {
+  return value == null ? null : value.replace(/\s+/g, " ").trim();
+}
+
 function checkExpectedChange(input: {
   url: string;
   field: RegressionSafetyField;
@@ -67,8 +71,12 @@ function checkExpectedChange(input: {
   before: ObservedField;
   after: ObservedField;
   role: FieldCheck["role"];
+  collapseWhitespace?: boolean;
 }): FieldCheck {
   const { url, field, expectedAfter, before, after, role } = input;
+  const matches = input.collapseWhitespace
+    ? collapseWhitespace(after.value) === collapseWhitespace(expectedAfter)
+    : after.value === expectedAfter;
 
   if (after.presence === "unknown" || before.presence === "unknown") {
     return {
@@ -96,7 +104,7 @@ function checkExpectedChange(input: {
     };
   }
 
-  if (after.value !== expectedAfter) {
+  if (!matches) {
     return {
       url,
       field,
@@ -352,10 +360,11 @@ export function evaluateManualSeoRegression(
           before: beforePage.fields[change.field] ?? unknownField(),
           after: afterPage.fields[change.field] ?? unknownField(),
           role: "expected_change",
+          collapseWhitespace: spec.collapseWhitespace,
         }),
       );
 
-      if (change.field === "meta_description") {
+      if (change.field === "meta_description" && spec.checkRelatedDescriptions !== false) {
         for (const related of RELATED_DESCRIPTION_FIELDS) {
           if (expectedChangeFor(spec.expectedChanges, url, related)) {
             continue;
@@ -396,11 +405,34 @@ export function evaluateManualSeoRegression(
       if (expectedChangeFor(spec.expectedChanges, url, field)) {
         continue;
       }
+      const before = beforePage.fields[field] ?? unknownField();
+      const after = afterPage.fields[field] ?? unknownField();
+      const concurrent = expectedChangeFor(spec.approvedConcurrentChanges ?? [], url, field);
+      if (
+        concurrent &&
+        before.presence !== "unknown" &&
+        after.presence === "present" &&
+        (spec.collapseWhitespace
+          ? collapseWhitespace(after.value) === collapseWhitespace(concurrent.after)
+          : after.value === concurrent.after)
+      ) {
+        checks.push({
+          url,
+          field,
+          role: "preserve",
+          outcome: fieldValuesEqual(before, after) ? "unchanged" : "changed",
+          before,
+          after,
+          result: "pass",
+          note: "This field matches a separately approved and published change.",
+        });
+        continue;
+      }
       const preserved = checkPreservedField({
         url,
         field,
-        before: beforePage.fields[field] ?? unknownField(),
-        after: afterPage.fields[field] ?? unknownField(),
+        before,
+        after,
       });
       if (preserved) {
         checks.push(preserved);

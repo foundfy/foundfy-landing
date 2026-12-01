@@ -589,3 +589,167 @@ describe("manual SEO regression safety", () => {
     });
   });
 });
+
+describe("comparison options (ACT external publications)", () => {
+  const URL = "https://www.example.com/es/guia";
+  const APPROVED = "Guía práctica para empezar con la pintura.";
+
+  function page(input: { meta: string | null; ogDescription?: string | null }): PageMetadataEvidence {
+    return {
+      requestedUrl: URL,
+      finalUrl: URL,
+      statusCode: 200,
+      fields: {
+        ...emptyPageFields("collected"),
+        title: { presence: "present", value: "Guía | Example" },
+        meta_description:
+          input.meta == null ? { presence: "absent", value: null } : { presence: "present", value: input.meta },
+        canonical: { presence: "present", value: URL },
+        og_description:
+          input.ogDescription == null
+            ? { presence: "absent", value: null }
+            : { presence: "present", value: input.ogDescription },
+      },
+    };
+  }
+
+  function spec(after: PageMetadataEvidence, options: Partial<ManualSeoImprovementSpec> = {}) {
+    return {
+      websiteId: WEBSITE_A,
+      urls: [URL],
+      baseline: snapshot({
+        crawlRunId: "baseline",
+        completedAt: "2026-11-18T10:00:00.000Z",
+        pages: [page({ meta: null, ogDescription: "Antigua" })],
+      }),
+      verification: snapshot({
+        crawlRunId: "verification",
+        completedAt: "2026-11-21T10:00:00.000Z",
+        pages: [after],
+      }),
+      expectedChanges: [{ url: URL, field: "meta_description" as const, after: APPROVED }],
+      preserveFields: ["canonical" as const, "robots_meta" as const],
+      ...options,
+    };
+  }
+
+  it("keeps requiring og/twitter descriptions to follow the meta by default", () => {
+    const report = evaluateManualSeoRegression(spec(page({ meta: APPROVED, ogDescription: "Antigua" })));
+
+    expect(report.verdict).toBe("fail");
+    expect(report.checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ field: "og_description", role: "related", result: "fail" }),
+      ]),
+    );
+  });
+
+  it("can verify only the approved meta description when related descriptions are out of scope", () => {
+    const report = evaluateManualSeoRegression(
+      spec(page({ meta: APPROVED, ogDescription: "Antigua" }), { checkRelatedDescriptions: false }),
+    );
+
+    expect(report.verdict).toBe("pass");
+    expect(report.checks.some((check) => check.role === "related")).toBe(false);
+  });
+
+  it("keeps exact matching by default and can ignore whitespace-only differences", () => {
+    const spaced = page({ meta: `Guía práctica  para\n empezar con la pintura.` });
+
+    expect(evaluateManualSeoRegression(spec(spaced, { checkRelatedDescriptions: false })).verdict).toBe(
+      "fail",
+    );
+    expect(
+      evaluateManualSeoRegression(
+        spec(spaced, { checkRelatedDescriptions: false, collapseWhitespace: true }),
+      ).verdict,
+    ).toBe("pass");
+  });
+
+  it("still fails a different value when whitespace is collapsed", () => {
+    const report = evaluateManualSeoRegression(
+      spec(page({ meta: "Otra descripción." }), { checkRelatedDescriptions: false, collapseWhitespace: true }),
+    );
+
+    expect(report.verdict).toBe("fail");
+  });
+});
+
+describe("approved concurrent changes option", () => {
+  const URL = "https://www.example.com/es/guia";
+  const APPROVED = "Guía práctica para empezar con la pintura.";
+  const OLD_TITLE = "Example | Inicio";
+  const APPROVED_TITLE = "Guía para empezar | Example";
+
+  function page(input: { meta: string | null; title: string | null }): PageMetadataEvidence {
+    return {
+      requestedUrl: URL,
+      finalUrl: URL,
+      statusCode: 200,
+      fields: {
+        ...emptyPageFields("collected"),
+        title: input.title == null ? { presence: "absent", value: null } : { presence: "present", value: input.title },
+        meta_description:
+          input.meta == null ? { presence: "absent", value: null } : { presence: "present", value: input.meta },
+        canonical: { presence: "present", value: URL },
+      },
+    };
+  }
+
+  function evaluate(liveTitle: string | null, options: Partial<ManualSeoImprovementSpec> = {}) {
+    return evaluateManualSeoRegression({
+      websiteId: WEBSITE_A,
+      urls: [URL],
+      baseline: snapshot({
+        crawlRunId: "baseline",
+        completedAt: "2026-11-18T10:00:00.000Z",
+        pages: [page({ meta: null, title: OLD_TITLE })],
+      }),
+      verification: snapshot({
+        crawlRunId: "verification",
+        completedAt: "2026-11-21T10:00:00.000Z",
+        pages: [page({ meta: APPROVED, title: liveTitle })],
+      }),
+      expectedChanges: [{ url: URL, field: "meta_description", after: APPROVED }],
+      preserveFields: ["title", "canonical", "robots_meta"],
+      checkRelatedDescriptions: false,
+      ...options,
+    });
+  }
+
+  const concurrentTitle = [{ url: URL, field: "title" as const, after: APPROVED_TITLE }];
+
+  it("keeps an unapproved title change a regression by default", () => {
+    expect(evaluate(APPROVED_TITLE).verdict).toBe("fail");
+  });
+
+  it("accepts a title that equals a separately approved and published value", () => {
+    const report = evaluate(APPROVED_TITLE, { approvedConcurrentChanges: concurrentTitle });
+
+    expect(report.verdict).toBe("pass");
+    expect(report.checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          field: "title",
+          role: "preserve",
+          result: "pass",
+          note: "This field matches a separately approved and published change.",
+        }),
+      ]),
+    );
+  });
+
+  it("still fails a title that differs from the separately approved value", () => {
+    expect(evaluate("Otro título | Example", { approvedConcurrentChanges: concurrentTitle }).verdict).toBe(
+      "fail",
+    );
+  });
+
+  it("still fails a removed title even when another title was approved", () => {
+    expect(evaluate(null, { approvedConcurrentChanges: concurrentTitle }).verdict).toBe("fail");
+  });
+
+  it("does not affect an unchanged title", () => {
+    expect(evaluate(OLD_TITLE, { approvedConcurrentChanges: concurrentTitle }).verdict).toBe("pass");
+  });
+});
