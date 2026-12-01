@@ -59,7 +59,7 @@ import {
   ACTION_WHY_HEADING,
   ACTION_PUBLISHED_BY_HEADING,
   ACTION_PUBLISHED_BY_LABELS,
-  ACTION_REPORTED_AT_HEADING,
+  actionReportedOnCopy,
   ACTION_REPORT_BACK_LABEL,
   ACTION_REPORT_CONFIRM_LABEL,
   ACTION_REPORT_COPY,
@@ -372,9 +372,8 @@ export default function SiteActionPanel({
           <p className={styles.understandingCopy}>
             {ACTION_PUBLISHED_BY_LABELS[action.publication.publishedBy]}
           </p>
-          <p className={styles.decisionWhyLabel}>{ACTION_REPORTED_AT_HEADING}</p>
           <p className={styles.understandingCopy}>
-            {new Date(action.publication.reportedAt).toLocaleString("en-US")}
+            {actionReportedOnCopy(action.publication.reportedAt)}
           </p>
         </div>
       ) : null}

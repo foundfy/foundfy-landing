@@ -203,6 +203,8 @@ export type ActionVerificationEvidenceSnapshot = {
   baselineCrawlId?: string;
   summary?: string;
   reason?: string | null;
+  // Other approved + published changes on the same page the comparison could accept.
+  concurrentApprovedChanges?: Array<{ actionId: string; field: string }>;
   checks?: Array<{
     field: string;
     role: string;

@@ -104,6 +104,7 @@ Validation comes before new infrastructure. The milestone:
 - ACT is **manual** during these pilots: Foundfy proposes, the owner approves, and implementation is coordinated by hand.
 - For every intervention, record time spent, access needed, implementation steps, blockers and repeated operations.
 - **No new CMS adapter** (and no ACT slice 2) until the third intervention has been reviewed. Choose any adapter from that evidence.
+- **ACT Step 1** records and verifies approved changes published outside Foundfy (by the owner/team, or by Foundfy by hand during a pilot). It is not a CMS connector, not automated publishing and not ACT Phase 2; the third-intervention gate above still applies to any connector. Reporting a publication never verifies it: VERIFY compares a later crawl with the approved change. "Published by Foundfy by hand" is attested by the owner session; it is not an authenticated Foundfy staff action.
 
 Also deferred unless there is an explicit decision:
 - DECIDE v2

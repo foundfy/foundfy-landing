@@ -405,11 +405,34 @@ export function evaluateManualSeoRegression(
       if (expectedChangeFor(spec.expectedChanges, url, field)) {
         continue;
       }
+      const before = beforePage.fields[field] ?? unknownField();
+      const after = afterPage.fields[field] ?? unknownField();
+      const concurrent = expectedChangeFor(spec.approvedConcurrentChanges ?? [], url, field);
+      if (
+        concurrent &&
+        before.presence !== "unknown" &&
+        after.presence === "present" &&
+        (spec.collapseWhitespace
+          ? collapseWhitespace(after.value) === collapseWhitespace(concurrent.after)
+          : after.value === concurrent.after)
+      ) {
+        checks.push({
+          url,
+          field,
+          role: "preserve",
+          outcome: fieldValuesEqual(before, after) ? "unchanged" : "changed",
+          before,
+          after,
+          result: "pass",
+          note: "This field matches a separately approved and published change.",
+        });
+        continue;
+      }
       const preserved = checkPreservedField({
         url,
         field,
-        before: beforePage.fields[field] ?? unknownField(),
-        after: afterPage.fields[field] ?? unknownField(),
+        before,
+        after,
       });
       if (preserved) {
         checks.push(preserved);

@@ -165,7 +165,11 @@ describe("SiteActionPanel external publication", () => {
 
     const text = container.textContent ?? "";
     expect(text).toContain("Published outside Foundfy");
-    expect(text).toContain("You or your team (Foundfy did not publish this change)");
+    expect(text).toContain("Reported by you");
+    expect(text).toContain(
+      "You or your team published it (as you reported; Foundfy did not publish this change)",
+    );
+    expect(text).toMatch(/Reported on 11\/20\/2026/);
     expect(text).toContain("Not verified — The canonical URL on this page changed after publication.");
     expect(text).not.toContain("Foundfy created the approved change");
     expect(text).not.toMatch(/^Verified/m);
@@ -194,8 +198,12 @@ describe("SiteActionPanel external publication", () => {
     );
 
     const text = container.textContent ?? "";
-    expect(text).toContain("Foundfy, by hand on your site");
+    expect(text).toContain("Reported by you");
+    expect(text).toContain("Foundfy published it by hand for you (as you reported)");
+    // Owner-attested: never presented as an authenticated Foundfy execution.
+    expect(text).not.toMatch(/Executed by Foundfy|Foundfy executed|Foundfy applied/);
     expect(text).toContain("live page title matches the approved change");
+    expect(text).toContain("with no unapproved change to the canonical, robots or social image tags");
     expect(text).toContain("Expected title");
     expect(text).toContain("Observed title");
   });

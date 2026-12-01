@@ -20,8 +20,10 @@ import {
   ACTION_VERIFIED_COPY,
   ACTION_VERIFY_FRESH_CRAWL_COPY,
   ACTION_VERIFY_LABEL,
+  ACTION_PUBLISHED_BY_HEADING,
   ACTION_PUBLISHED_BY_LABELS,
   ACTION_REPORT_COPY,
+  actionReportedOnCopy,
   actionReportConfirmCopy,
   externalVerificationCopy,
   learningObservedCopy,
@@ -113,9 +115,14 @@ describe("ACT display copy", () => {
 describe("ACT Step 1 external publication copy", () => {
   it("never attributes an owner publication to Foundfy", () => {
     expect(ACTION_STATUS_LABELS.published_externally).toBe("Published outside Foundfy");
-    expect(ACTION_PUBLISHED_BY_LABELS.owner).toMatch(/You or your team/);
-    expect(ACTION_PUBLISHED_BY_LABELS.owner).toMatch(/Foundfy did not publish/);
-    expect(ACTION_PUBLISHED_BY_LABELS.foundfy_manual).toMatch(/Foundfy, by hand/);
+    expect(ACTION_PUBLISHED_BY_HEADING).toBe("Reported by you");
+    expect(ACTION_PUBLISHED_BY_LABELS.owner).toBe(
+      "You or your team published it (as you reported; Foundfy did not publish this change)",
+    );
+    expect(ACTION_PUBLISHED_BY_LABELS.foundfy_manual).toBe(
+      "Foundfy published it by hand for you (as you reported)",
+    );
+    expect(actionReportedOnCopy("2026-11-20T10:00:00.000Z")).toMatch(/^Reported on 11\/20\/2026/);
     expect(actionReportConfirmCopy("owner", "meta_description")).toMatch(/you or your team published/);
   });
 

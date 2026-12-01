@@ -3,9 +3,13 @@
 // A report never counts as verification. This is not a CMS connector: Foundfy does
 // not publish anything here.
 import { evaluatePersistedManualSeoRegression } from "@/lib/regression-safety/load";
-import type { RegressionSafetyReport } from "@/lib/regression-safety/types";
+import { DEFAULT_PRESERVE_FIELDS } from "@/lib/regression-safety/observe";
+import type {
+  ExpectedFieldChange,
+  RegressionSafetyField,
+  RegressionSafetyReport,
+} from "@/lib/regression-safety/types";
 import {
-  EXTERNAL_PUBLICATION_PRESERVE_FIELDS,
   EXTERNAL_PUBLICATION_PROVIDERS,
   externalPublicationIdempotencyKey,
 } from "./config";
@@ -13,9 +17,11 @@ import {
   findActionAttemptByIdempotencyKey,
   findLatestCompletedCrawlAfter,
   findLatestVerificationForAction,
+  findSuccessfulExecuteAttempt,
   findVerificationByIdempotency,
   insertActionVerification,
   listPagesForCrawlRun,
+  listVisibleActionsForWebsite,
   type VerificationCrawlSnapshot,
 } from "./db";
 import { pageUrlsEquivalent, pageWasFetchedSuccessfully } from "./verification";
@@ -109,7 +115,69 @@ const FIELD_NAMES: Record<string, string> = {
   meta_description: "meta description",
   canonical: "canonical URL",
   robots_meta: "robots meta tag",
+  og_image: "Open Graph image",
+  og_image_alt: "Open Graph image alt text",
+  twitter_image: "Twitter image",
+  twitter_image_alt: "Twitter image alt text",
+  twitter_card: "Twitter card",
 };
+
+function regressionFieldFor(field: ActionRecord["field"]): RegressionSafetyField {
+  return field === "title" ? "title" : "meta_description";
+}
+
+// Same contract as the operator regression check: everything it preserves by
+// default, minus the field this action changes.
+export function externalPublicationPreserveFields(
+  field: ActionRecord["field"],
+): RegressionSafetyField[] {
+  const changed = regressionFieldFor(field);
+  return DEFAULT_PRESERVE_FIELDS.filter((preserved) => preserved !== changed);
+}
+
+/**
+ * Other changes on the same page that are approved AND have publication evidence
+ * (an external publication report, or a successful adapter execution). They are
+ * only candidates: the regression comparison accepts a changed field only when its
+ * live value equals the approved value; any other change is still a regression.
+ * Each action is still verified on its own.
+ */
+export async function approvedConcurrentChangesFor(
+  action: ActionRecord,
+): Promise<Array<ExpectedFieldChange & { actionId: string }>> {
+  const others = await listVisibleActionsForWebsite(action.websiteId);
+  const changes: Array<ExpectedFieldChange & { actionId: string }> = [];
+  for (const other of others) {
+    const after = other.mutationSpec.after;
+    if (
+      other.id === action.id ||
+      other.websiteId !== action.websiteId ||
+      other.field === action.field ||
+      !after ||
+      !pageUrlsEquivalent(other.targetPageUrl, action.targetPageUrl)
+    ) {
+      continue;
+    }
+
+    const evidence =
+      other.status === "published_externally"
+        ? await findExternalPublicationAttempt(other)
+        : other.status === "executed"
+          ? await findSuccessfulExecuteAttempt(other.id)
+          : null;
+    if (!evidence || evidence.actionId !== other.id || evidence.result !== "success") {
+      continue;
+    }
+
+    changes.push({
+      actionId: other.id,
+      url: action.targetPageUrl,
+      field: regressionFieldFor(other.field),
+      after,
+    });
+  }
+  return changes;
+}
 
 export function externalVerificationReason(report: RegressionSafetyReport): string | null {
   if (report.verdict === "pass") {
@@ -130,6 +198,9 @@ export function externalVerificationReason(report: RegressionSafetyReport): stri
   if (report.urls.some((url) => !url.matched)) {
     return "Foundfy did not capture this page in both scans, so it cannot confirm the change yet.";
   }
+  if (report.checks.some((check) => check.outcome === "unknown")) {
+    return "One of the compared scans did not record every page detail Foundfy checks (such as social image tags), so it cannot confirm the change yet.";
+  }
   return "Foundfy could not compare this page reliably in the latest scan.";
 }
 
@@ -137,9 +208,11 @@ function compactEvidence(input: {
   report: RegressionSafetyReport;
   crawl: VerificationCrawlSnapshot;
   page: { id: string; requestedUrl: string; finalUrl: string; statusCode: number | null } | null;
+  concurrent: Array<{ actionId: string; field: string }>;
 }): ActionVerificationEvidenceSnapshot {
   const { report, crawl, page } = input;
   return {
+    concurrentApprovedChanges: input.concurrent.slice(0, 4),
     kind: "external_publication",
     verdict: report.verdict,
     baselineCrawlId: report.baselineCrawlId,
@@ -266,16 +339,25 @@ export async function verifyExternalPublication(
     return existing;
   }
 
-  const field = action.field === "title" ? "title" : "meta_description";
+  const field = regressionFieldFor(action.field);
+  const concurrent = await approvedConcurrentChangesFor(action);
   const report = await evaluatePersistedManualSeoRegression({
     websiteId: action.websiteId,
     baselineCrawlId: action.crawlRunId,
     verificationCrawlId: crawl.id,
     urls: [action.targetPageUrl],
     expectedChanges: [{ url: action.targetPageUrl, field, after: expected }],
-    preserveFields: [...EXTERNAL_PUBLICATION_PRESERVE_FIELDS],
+    preserveFields: externalPublicationPreserveFields(action.field),
+    // Documented differences from the operator check: on external CMS sites the
+    // og/twitter descriptions are independent fields, so they are not required to
+    // equal the approved meta; and whitespace runs render identically in HTML.
     checkRelatedDescriptions: false,
     collapseWhitespace: true,
+    approvedConcurrentChanges: concurrent.map(({ url, field: changed, after }) => ({
+      url,
+      field: changed,
+      after,
+    })),
   });
 
   const pages = await listPagesForCrawlRun(crawl.id);
@@ -298,7 +380,12 @@ export async function verifyExternalPublication(
     status: verificationStatusForVerdict(report.verdict),
     expectedValue: expected,
     observedValue: expectedCheck?.after.value ?? null,
-    evidenceSnapshot: compactEvidence({ report, crawl, page }),
+    evidenceSnapshot: compactEvidence({
+      report,
+      crawl,
+      page,
+      concurrent: concurrent.map(({ actionId, field: changed }) => ({ actionId, field: changed })),
+    }),
     verificationType: action.actionType,
   });
 }

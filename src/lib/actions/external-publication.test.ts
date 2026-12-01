@@ -10,6 +10,8 @@ const findLatestVerificationForActionMock = vi.fn();
 const findVerificationByIdempotencyMock = vi.fn();
 const insertActionVerificationMock = vi.fn();
 const listPagesForCrawlRunMock = vi.fn();
+const listVisibleActionsForWebsiteMock = vi.fn();
+const findActiveMissingMetaObservationMock = vi.fn();
 const getCrawlRunSummaryMock = vi.fn();
 const listPageMetadataForCrawlRunMock = vi.fn();
 const listObservationsMock = vi.fn();
@@ -27,7 +29,8 @@ vi.mock("./db", () => ({
   findVerificationByIdempotency: (...args: unknown[]) => findVerificationByIdempotencyMock(...args),
   insertActionVerification: (...args: unknown[]) => insertActionVerificationMock(...args),
   listPagesForCrawlRun: (...args: unknown[]) => listPagesForCrawlRunMock(...args),
-  findActiveMissingMetaObservation: vi.fn(),
+  listVisibleActionsForWebsite: (...args: unknown[]) => listVisibleActionsForWebsiteMock(...args),
+  findActiveMissingMetaObservation: (...args: unknown[]) => findActiveMissingMetaObservationMock(...args),
 }));
 
 // The real regression comparison runs; only its stored crawl data is faked.
@@ -40,14 +43,18 @@ vi.mock("@/lib/observations/db/repository", () => ({
   listObservations: (...args: unknown[]) => listObservationsMock(...args),
 }));
 
-import { publicationViewFor } from "./external-publication";
+import { externalPublicationPreserveFields, publicationViewFor } from "./external-publication";
 import { verificationViewFor, verifyAction } from "./verify";
 
 const WEBSITE_ID = "388c5109-fa75-4ba7-af55-f7c95a69122b";
 const OTHER_WEBSITE_ID = "11111111-1111-4111-8111-111111111111";
 const SESSION = "owner-session-token";
 const URL = "https://www.example.com/es/guia";
+const OTHER_URL = "https://www.example.com/es/otra";
 const APPROVED = "Guía práctica para empezar con la pintura.";
+const OLD_TITLE = "Example | Inicio";
+const APPROVED_TITLE = "Guía para empezar | Example";
+const IMAGE = "https://www.example.com/og.jpg";
 const REPORTED_AT = "2026-11-20T10:00:00.000Z";
 const fetchSpy = vi.spyOn(globalThis, "fetch");
 
@@ -80,18 +87,15 @@ function publishedAction(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function titleAction() {
+function titleAction(overrides: Record<string, unknown> = {}) {
   return publishedAction({
+    id: "action-title",
     actionType: "update_page_title" as const,
     field: "title" as const,
-    observedBefore: "Example | Inicio",
-    proposedValue: "Guía para empezar | Example",
-    mutationSpec: {
-      targetUrl: URL,
-      field: "title" as const,
-      before: "Example | Inicio",
-      after: "Guía para empezar | Example",
-    },
+    observedBefore: OLD_TITLE,
+    proposedValue: APPROVED_TITLE,
+    mutationSpec: { targetUrl: URL, field: "title" as const, before: OLD_TITLE, after: APPROVED_TITLE },
+    ...overrides,
   });
 }
 
@@ -128,19 +132,49 @@ function crawlSummary(id: string, completedAt: string, websiteId = WEBSITE_ID) {
   };
 }
 
-function pageRow(overrides: Record<string, unknown> = {}) {
+type PageInput = {
+  crawlRunId?: string;
+  requestedUrl?: string;
+  statusCode?: number | null;
+  title?: string | null;
+  meta?: string | null;
+  canonical?: string | null;
+  robots?: string | null;
+  // Overrides for stored social metadata; null = not collected (pre-social crawl).
+  social?: Record<string, string | null> | null;
+};
+
+// A crawl row as persisted after social metadata collection: every stored key is
+// present (null = absent on the page). The raw HTML meta lives in social metadata.
+function pageRow(input: PageInput = {}) {
+  const meta = input.meta === undefined ? null : input.meta;
   return {
-    crawlRunId: "crawl-baseline",
+    crawlRunId: input.crawlRunId ?? "crawl-baseline",
     websiteId: WEBSITE_ID,
-    requestedUrl: URL,
-    finalUrl: URL,
-    statusCode: 200,
-    title: "Example | Inicio",
-    metaDescription: null,
-    canonical: null,
-    robotsMeta: null,
-    socialMetadata: null,
-    ...overrides,
+    requestedUrl: input.requestedUrl ?? URL,
+    finalUrl: input.requestedUrl ?? URL,
+    statusCode: input.statusCode === undefined ? 200 : input.statusCode,
+    title: input.title === undefined ? OLD_TITLE : input.title,
+    metaDescription: meta,
+    canonical: input.canonical === undefined ? URL : input.canonical,
+    robotsMeta: input.robots === undefined ? "index, follow" : input.robots,
+    socialMetadata:
+      input.social === null
+        ? null
+        : {
+            html_meta_description: meta,
+            og_description: null,
+            og_image: IMAGE,
+            og_image_alt: "Pinceles",
+            og_image_type: null,
+            og_image_width: null,
+            og_image_height: null,
+            twitter_card: "summary_large_image",
+            twitter_description: null,
+            twitter_image: IMAGE,
+            twitter_image_alt: "Pinceles",
+            ...input.social,
+          },
   };
 }
 
@@ -152,7 +186,9 @@ const AFTER_CRAWL = {
   completedAt: "2026-11-21T10:00:00.000Z",
 };
 
-function stageCrawls(input: { baseline?: Record<string, unknown>[]; after?: Record<string, unknown>[] }) {
+function stageCrawls(input: { baseline?: PageInput; after?: PageInput | null }) {
+  const baseline = [pageRow(input.baseline)];
+  const after = input.after === null ? [] : [pageRow({ crawlRunId: "crawl-after", ...input.after })];
   getCrawlRunSummaryMock.mockImplementation(async (id: string) =>
     id === "crawl-baseline"
       ? crawlSummary("crawl-baseline", "2026-11-18T10:00:00.000Z")
@@ -161,16 +197,16 @@ function stageCrawls(input: { baseline?: Record<string, unknown>[]; after?: Reco
         : null,
   );
   listPageMetadataForCrawlRunMock.mockImplementation(async (id: string) =>
-    id === "crawl-baseline" ? (input.baseline ?? [pageRow()]) : (input.after ?? []),
+    id === "crawl-baseline" ? baseline : after,
   );
   listPagesForCrawlRunMock.mockResolvedValue(
-    (input.after ?? []).map((row, index) => ({
+    after.map((row, index) => ({
       id: `page-after-${index}`,
       crawlRunId: "crawl-after",
       requestedUrl: row.requestedUrl,
       finalUrl: row.finalUrl,
       statusCode: row.statusCode,
-      metaDescription: row.metaDescription ?? null,
+      metaDescription: row.metaDescription,
       contentHash: null,
     })),
   );
@@ -189,10 +225,14 @@ beforeEach(() => {
   fetchSpy.mockClear();
   requireObserveOwnerMock.mockResolvedValue({ owner: { id: "owner-1" } });
   findActionByIdMock.mockResolvedValue(publishedAction());
-  findActionAttemptByIdempotencyKeyMock.mockResolvedValue(reportAttempt());
+  findActionAttemptByIdempotencyKeyMock.mockImplementation(async (key: string) =>
+    key === "action-1:external-publication" ? reportAttempt() : null,
+  );
+  findSuccessfulExecuteAttemptMock.mockResolvedValue(null);
   findLatestCompletedCrawlAfterMock.mockResolvedValue(AFTER_CRAWL);
   findLatestVerificationForActionMock.mockResolvedValue(null);
   findVerificationByIdempotencyMock.mockResolvedValue(null);
+  listVisibleActionsForWebsiteMock.mockResolvedValue([]);
   listObservationsMock.mockResolvedValue([]);
   insertActionVerificationMock.mockImplementation(async (input: Record<string, unknown>) => ({
     id: "verification-1",
@@ -291,6 +331,30 @@ describe("external publication verification view", () => {
   });
 });
 
+describe("external publication regression contract", () => {
+  it("preserves what the operator check preserves, minus the changed field", () => {
+    expect(externalPublicationPreserveFields("meta_description")).toEqual([
+      "title",
+      "canonical",
+      "robots_meta",
+      "og_image",
+      "og_image_alt",
+      "twitter_image",
+      "twitter_image_alt",
+      "twitter_card",
+    ]);
+    expect(externalPublicationPreserveFields("title")).toEqual([
+      "canonical",
+      "robots_meta",
+      "og_image",
+      "og_image_alt",
+      "twitter_image",
+      "twitter_image_alt",
+      "twitter_card",
+    ]);
+  });
+});
+
 describe("verifyAction for external publications", () => {
   it("denies a non-owner", async () => {
     requireObserveOwnerMock.mockRejectedValue(new ObserveAuthError(401, "Owner session required."));
@@ -327,29 +391,18 @@ describe("verifyAction for external publications", () => {
     expect(insertActionVerificationMock).not.toHaveBeenCalled();
   });
 
-  it("verifies the exact approved meta description against the baseline crawl", async () => {
+  it("verifies the exact approved meta description with every protected field unchanged", async () => {
     stageCrawls({
-      baseline: [
-        pageRow({
-          canonical: URL,
-          robotsMeta: "index, follow",
-          socialMetadata: { html_meta_description: null, og_description: "Antigua" },
-        }),
-      ],
-      after: [
-        pageRow({
-          crawlRunId: "crawl-after",
-          metaDescription: "Guía práctica para empezar con la pintura.",
-          canonical: URL,
-          robotsMeta: "index, follow",
-          // Raw HTML value with extra whitespace; og:description did not follow the new
-          // meta. Neither is a failure of the approved change.
-          socialMetadata: {
-            html_meta_description: `  Guía práctica para\n empezar con la pintura.  `,
-            og_description: "Antigua",
-          },
-        }),
-      ],
+      baseline: { social: { og_description: "Antigua" } },
+      after: {
+        meta: "Guía práctica para empezar con la pintura.",
+        // Raw HTML value with extra whitespace; og:description did not follow the
+        // new meta. Neither is a failure of the approved change (documented).
+        social: {
+          html_meta_description: `  Guía práctica para\n empezar con la pintura.  `,
+          og_description: "Antigua",
+        },
+      },
     });
 
     await runVerify();
@@ -373,7 +426,22 @@ describe("verifyAction for external publications", () => {
       baselineCrawlId: "crawl-baseline",
       crawlRunId: "crawl-after",
       reason: null,
+      concurrentApprovedChanges: [],
     });
+    const checkedFields = row.evidenceSnapshot.checks.map((check: { field: string }) => check.field);
+    expect(checkedFields).toEqual(
+      expect.arrayContaining([
+        "meta_description",
+        "title",
+        "canonical",
+        "robots_meta",
+        "og_image",
+        "og_image_alt",
+        "twitter_image",
+        "twitter_image_alt",
+        "twitter_card",
+      ]),
+    );
     expect(JSON.stringify(row.evidenceSnapshot).length).toBeLessThan(8000);
     expect(findSuccessfulExecuteAttemptMock).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -381,33 +449,22 @@ describe("verifyAction for external publications", () => {
 
   it("verifies a page title change as a title verification", async () => {
     findActionByIdMock.mockResolvedValue(titleAction());
-    stageCrawls({
-      after: [pageRow({ crawlRunId: "crawl-after", title: "Guía para empezar | Example" })],
-    });
+    findActionAttemptByIdempotencyKeyMock.mockResolvedValue(
+      reportAttempt({ actionId: "action-title", idempotencyKey: "action-title:external-publication" }),
+    );
+    stageCrawls({ after: { title: APPROVED_TITLE } });
 
     await runVerify();
 
     expect(persisted()).toMatchObject({
       status: "verified",
       verificationType: "update_page_title",
-      observedValue: "Guía para empezar | Example",
+      observedValue: APPROVED_TITLE,
     });
-  });
-
-  it("does not count other content edits on the page as regressions", async () => {
-    stageCrawls({
-      after: [
-        pageRow({ crawlRunId: "crawl-after", metaDescription: APPROVED, title: "Nuevo título | Example" }),
-      ],
-    });
-
-    await runVerify();
-
-    expect(persisted().status).toBe("verified");
   });
 
   it("is not verified when the live value differs from the approved change", async () => {
-    stageCrawls({ after: [pageRow({ crawlRunId: "crawl-after", metaDescription: "Otra descripción." })] });
+    stageCrawls({ after: { meta: "Otra descripción." } });
 
     await runVerify();
 
@@ -422,7 +479,7 @@ describe("verifyAction for external publications", () => {
   });
 
   it("is not verified when the approved value is missing from the live page", async () => {
-    stageCrawls({ after: [pageRow({ crawlRunId: "crawl-after", metaDescription: null })] });
+    stageCrawls({ after: { meta: null } });
 
     await runVerify();
 
@@ -432,43 +489,73 @@ describe("verifyAction for external publications", () => {
     });
   });
 
-  it("is not verified when the canonical changed, even if the approved value is live", async () => {
-    stageCrawls({
-      baseline: [pageRow({ canonical: URL })],
-      after: [
-        pageRow({ crawlRunId: "crawl-after", metaDescription: APPROVED, canonical: "https://www.example.com/" }),
-      ],
-    });
+  it("treats an unapproved title change as a regression", async () => {
+    stageCrawls({ after: { meta: APPROVED, title: "Nuevo título | Example" } });
 
     await runVerify();
 
     expect(persisted()).toMatchObject({
       status: "not_verified",
+      evidenceSnapshot: { verdict: "fail", reason: "The page title on this page changed after publication." },
+    });
+  });
+
+  it("treats a removed title as a regression", async () => {
+    stageCrawls({ after: { meta: APPROVED, title: null } });
+
+    await runVerify();
+
+    expect(persisted().status).toBe("not_verified");
+  });
+
+  it.each([
+    ["canonical", { canonical: "https://www.example.com/" }, "The canonical URL on this page changed after publication."],
+    ["robots", { robots: "noindex" }, "The robots meta tag on this page changed after publication."],
+    ["og:image", { social: { og_image: null } }, "The Open Graph image on this page changed after publication."],
+    ["og:image:alt", { social: { og_image_alt: "Otra" } }, "The Open Graph image alt text on this page changed after publication."],
+    ["twitter:image", { social: { twitter_image: "https://www.example.com/otra.jpg" } }, "The Twitter image on this page changed after publication."],
+    ["twitter:image:alt", { social: { twitter_image_alt: null } }, "The Twitter image alt text on this page changed after publication."],
+    ["twitter:card", { social: { twitter_card: "summary" } }, "The Twitter card on this page changed after publication."],
+  ])("treats a %s regression as not verified even with the approved value live", async (_label, change, reason) => {
+    const after = { meta: APPROVED, ...change } as PageInput;
+    if (after.social) {
+      after.social = { html_meta_description: APPROVED, ...after.social };
+    }
+    stageCrawls({ after });
+
+    await runVerify();
+
+    expect(persisted()).toMatchObject({
+      status: "not_verified",
+      evidenceSnapshot: { verdict: "fail", reason },
+    });
+  });
+
+  it("is inconclusive, never verified, when the baseline lacks social metadata", async () => {
+    stageCrawls({ baseline: { social: null }, after: { meta: APPROVED } });
+
+    await runVerify();
+
+    expect(persisted()).toMatchObject({
+      status: "inconclusive",
       evidenceSnapshot: {
-        verdict: "fail",
-        reason: "The canonical URL on this page changed after publication.",
+        verdict: "not_verified",
+        reason:
+          "One of the compared scans did not record every page detail Foundfy checks (such as social image tags), so it cannot confirm the change yet.",
       },
     });
   });
 
-  it("is not verified when a noindex appeared after publication", async () => {
-    stageCrawls({
-      baseline: [pageRow({ robotsMeta: "index, follow" })],
-      after: [pageRow({ crawlRunId: "crawl-after", metaDescription: APPROVED, robotsMeta: "noindex" })],
-    });
+  it("is inconclusive when the later crawl lacks social metadata", async () => {
+    stageCrawls({ after: { meta: APPROVED, social: null } });
 
     await runVerify();
 
-    expect(persisted()).toMatchObject({
-      status: "not_verified",
-      evidenceSnapshot: { reason: "The robots meta tag on this page changed after publication." },
-    });
+    expect(persisted().status).toBe("inconclusive");
   });
 
   it("is inconclusive (never absent) when the later crawl did not capture the page", async () => {
-    stageCrawls({
-      after: [pageRow({ crawlRunId: "crawl-after", requestedUrl: "https://www.example.com/", finalUrl: "https://www.example.com/" })],
-    });
+    stageCrawls({ after: { requestedUrl: "https://www.example.com/" } });
 
     await runVerify();
 
@@ -484,7 +571,7 @@ describe("verifyAction for external publications", () => {
   });
 
   it("is inconclusive when the page could not be fetched in the later crawl", async () => {
-    stageCrawls({ after: [pageRow({ crawlRunId: "crawl-after", statusCode: 503, metaDescription: null })] });
+    stageCrawls({ after: { statusCode: 503, meta: null } });
 
     await runVerify();
 
@@ -492,7 +579,7 @@ describe("verifyAction for external publications", () => {
   });
 
   it("does not compare crawls that belong to another website", async () => {
-    stageCrawls({ after: [pageRow({ crawlRunId: "crawl-after", metaDescription: APPROVED })] });
+    stageCrawls({ after: { meta: APPROVED } });
     getCrawlRunSummaryMock.mockImplementation(async (id: string) =>
       id === "crawl-baseline"
         ? crawlSummary("crawl-baseline", "2026-11-18T10:00:00.000Z", OTHER_WEBSITE_ID)
@@ -502,5 +589,165 @@ describe("verifyAction for external publications", () => {
     await runVerify();
 
     expect(persisted().status).toBe("inconclusive");
+  });
+});
+
+describe("several approved changes on the same page", () => {
+  function reportedTitleAction(overrides: Record<string, unknown> = {}) {
+    return titleAction({ status: "published_externally", ...overrides });
+  }
+
+  function attemptsFor(map: Record<string, unknown>) {
+    findActionAttemptByIdempotencyKeyMock.mockImplementation(async (key: string) => map[key] ?? null);
+  }
+
+  const META_REPORT = { "action-1:external-publication": reportAttempt() };
+  const TITLE_REPORT = {
+    "action-title:external-publication": reportAttempt({
+      id: "attempt-title",
+      actionId: "action-title",
+      idempotencyKey: "action-title:external-publication",
+    }),
+  };
+
+  it("accepts a title that equals a separately approved and reported title", async () => {
+    listVisibleActionsForWebsiteMock.mockResolvedValue([publishedAction(), reportedTitleAction()]);
+    attemptsFor({ ...META_REPORT, ...TITLE_REPORT });
+    stageCrawls({ after: { meta: APPROVED, title: APPROVED_TITLE } });
+
+    await runVerify();
+
+    expect(listVisibleActionsForWebsiteMock).toHaveBeenCalledWith(WEBSITE_ID);
+    expect(persisted()).toMatchObject({
+      status: "verified",
+      evidenceSnapshot: {
+        concurrentApprovedChanges: [{ actionId: "action-title", field: "title" }],
+      },
+    });
+    // Only this action is verified; the title action keeps its own verification.
+    expect(insertActionVerificationMock).toHaveBeenCalledTimes(1);
+    expect(persisted().actionId).toBe("action-1");
+  });
+
+  it("still fails when the title differs from the separately approved title", async () => {
+    listVisibleActionsForWebsiteMock.mockResolvedValue([publishedAction(), reportedTitleAction()]);
+    attemptsFor({ ...META_REPORT, ...TITLE_REPORT });
+    stageCrawls({ after: { meta: APPROVED, title: "Otro título | Example" } });
+
+    await runVerify();
+
+    expect(persisted()).toMatchObject({
+      status: "not_verified",
+      evidenceSnapshot: { reason: "The page title on this page changed after publication." },
+    });
+  });
+
+  it("does not accept a title from an approved change without publication evidence", async () => {
+    listVisibleActionsForWebsiteMock.mockResolvedValue([
+      publishedAction(),
+      titleAction({ status: "approved" }),
+    ]);
+    attemptsFor({ ...META_REPORT });
+    stageCrawls({ after: { meta: APPROVED, title: APPROVED_TITLE } });
+
+    await runVerify();
+
+    expect(persisted()).toMatchObject({
+      status: "not_verified",
+      evidenceSnapshot: { concurrentApprovedChanges: [] },
+    });
+  });
+
+  it("does not accept a title reported as published when its report record is missing", async () => {
+    listVisibleActionsForWebsiteMock.mockResolvedValue([publishedAction(), reportedTitleAction()]);
+    attemptsFor({ ...META_REPORT });
+    stageCrawls({ after: { meta: APPROVED, title: APPROVED_TITLE } });
+
+    await runVerify();
+
+    expect(persisted().status).toBe("not_verified");
+  });
+
+  it("does not accept an approved title from another page", async () => {
+    listVisibleActionsForWebsiteMock.mockResolvedValue([
+      publishedAction(),
+      reportedTitleAction({
+        targetPageUrl: OTHER_URL,
+        mutationSpec: { targetUrl: OTHER_URL, field: "title", before: OLD_TITLE, after: APPROVED_TITLE },
+      }),
+    ]);
+    attemptsFor({ ...META_REPORT, ...TITLE_REPORT });
+    stageCrawls({ after: { meta: APPROVED, title: APPROVED_TITLE } });
+
+    await runVerify();
+
+    expect(persisted().status).toBe("not_verified");
+  });
+
+  it("accepts a title applied by a successful adapter execution", async () => {
+    listVisibleActionsForWebsiteMock.mockResolvedValue([
+      publishedAction(),
+      titleAction({ status: "executed" }),
+    ]);
+    attemptsFor({ ...META_REPORT });
+    findSuccessfulExecuteAttemptMock.mockResolvedValue({
+      id: "attempt-github",
+      actionId: "action-title",
+      provider: "github",
+      result: "success",
+    });
+    stageCrawls({ after: { meta: APPROVED, title: APPROVED_TITLE } });
+
+    await runVerify();
+
+    expect(findSuccessfulExecuteAttemptMock).toHaveBeenCalledWith("action-title");
+    expect(persisted().status).toBe("verified");
+  });
+
+  it("never lets another approved change hide a canonical regression", async () => {
+    listVisibleActionsForWebsiteMock.mockResolvedValue([publishedAction(), reportedTitleAction()]);
+    attemptsFor({ ...META_REPORT, ...TITLE_REPORT });
+    stageCrawls({ after: { meta: APPROVED, title: APPROVED_TITLE, canonical: "https://www.example.com/" } });
+
+    await runVerify();
+
+    expect(persisted()).toMatchObject({
+      status: "not_verified",
+      evidenceSnapshot: { reason: "The canonical URL on this page changed after publication." },
+    });
+  });
+});
+
+describe("existing GitHub ACT verification", () => {
+  it("keeps the executed path separate from external publication checks", async () => {
+    findActionByIdMock.mockResolvedValue(publishedAction({ status: "executed" }));
+    findSuccessfulExecuteAttemptMock.mockResolvedValue({
+      id: "attempt-github",
+      actionId: "action-1",
+      provider: "github",
+      result: "success",
+      createdAt: REPORTED_AT,
+      finishedAt: REPORTED_AT,
+    });
+    listPagesForCrawlRunMock.mockResolvedValue([
+      {
+        id: "page-after",
+        crawlRunId: "crawl-after",
+        requestedUrl: URL,
+        finalUrl: URL,
+        statusCode: 200,
+        metaDescription: APPROVED,
+        contentHash: null,
+      },
+    ]);
+    findActiveMissingMetaObservationMock.mockResolvedValue(null);
+
+    await runVerify();
+
+    expect(findSuccessfulExecuteAttemptMock).toHaveBeenCalledWith("action-1");
+    expect(listVisibleActionsForWebsiteMock).not.toHaveBeenCalled();
+    expect(getCrawlRunSummaryMock).not.toHaveBeenCalled();
+    expect(persisted()).toMatchObject({ status: "verified", executionAttemptId: "attempt-github" });
+    expect(persisted().verificationType).toBeUndefined();
   });
 });

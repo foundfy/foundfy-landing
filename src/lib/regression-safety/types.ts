@@ -55,6 +55,10 @@ export type RegressionComparisonOptions = {
   // Compare expected values after collapsing whitespace (HTML renders runs of
   // whitespace as one space). Default: false (exact match after trim).
   collapseWhitespace?: boolean;
+  // Values that were separately approved AND published for other fields of the
+  // same URLs. A preserve field whose live value equals one of these is not a
+  // regression; any other change to that field still is. Default: none.
+  approvedConcurrentChanges?: ExpectedFieldChange[];
 };
 
 export type ManualSeoImprovementSpec = RegressionComparisonOptions & {

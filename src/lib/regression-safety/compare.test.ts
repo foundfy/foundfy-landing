@@ -674,3 +674,82 @@ describe("comparison options (ACT external publications)", () => {
     expect(report.verdict).toBe("fail");
   });
 });
+
+describe("approved concurrent changes option", () => {
+  const URL = "https://www.example.com/es/guia";
+  const APPROVED = "Guía práctica para empezar con la pintura.";
+  const OLD_TITLE = "Example | Inicio";
+  const APPROVED_TITLE = "Guía para empezar | Example";
+
+  function page(input: { meta: string | null; title: string | null }): PageMetadataEvidence {
+    return {
+      requestedUrl: URL,
+      finalUrl: URL,
+      statusCode: 200,
+      fields: {
+        ...emptyPageFields("collected"),
+        title: input.title == null ? { presence: "absent", value: null } : { presence: "present", value: input.title },
+        meta_description:
+          input.meta == null ? { presence: "absent", value: null } : { presence: "present", value: input.meta },
+        canonical: { presence: "present", value: URL },
+      },
+    };
+  }
+
+  function evaluate(liveTitle: string | null, options: Partial<ManualSeoImprovementSpec> = {}) {
+    return evaluateManualSeoRegression({
+      websiteId: WEBSITE_A,
+      urls: [URL],
+      baseline: snapshot({
+        crawlRunId: "baseline",
+        completedAt: "2026-11-18T10:00:00.000Z",
+        pages: [page({ meta: null, title: OLD_TITLE })],
+      }),
+      verification: snapshot({
+        crawlRunId: "verification",
+        completedAt: "2026-11-21T10:00:00.000Z",
+        pages: [page({ meta: APPROVED, title: liveTitle })],
+      }),
+      expectedChanges: [{ url: URL, field: "meta_description", after: APPROVED }],
+      preserveFields: ["title", "canonical", "robots_meta"],
+      checkRelatedDescriptions: false,
+      ...options,
+    });
+  }
+
+  const concurrentTitle = [{ url: URL, field: "title" as const, after: APPROVED_TITLE }];
+
+  it("keeps an unapproved title change a regression by default", () => {
+    expect(evaluate(APPROVED_TITLE).verdict).toBe("fail");
+  });
+
+  it("accepts a title that equals a separately approved and published value", () => {
+    const report = evaluate(APPROVED_TITLE, { approvedConcurrentChanges: concurrentTitle });
+
+    expect(report.verdict).toBe("pass");
+    expect(report.checks).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          field: "title",
+          role: "preserve",
+          result: "pass",
+          note: "This field matches a separately approved and published change.",
+        }),
+      ]),
+    );
+  });
+
+  it("still fails a title that differs from the separately approved value", () => {
+    expect(evaluate("Otro título | Example", { approvedConcurrentChanges: concurrentTitle }).verdict).toBe(
+      "fail",
+    );
+  });
+
+  it("still fails a removed title even when another title was approved", () => {
+    expect(evaluate(null, { approvedConcurrentChanges: concurrentTitle }).verdict).toBe("fail");
+  });
+
+  it("does not affect an unchanged title", () => {
+    expect(evaluate(OLD_TITLE, { approvedConcurrentChanges: concurrentTitle }).verdict).toBe("pass");
+  });
+});

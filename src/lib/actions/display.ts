@@ -76,12 +76,17 @@ export const ACTION_REPORT_OWNER_LABEL = "I or my team published it";
 export const ACTION_REPORT_FOUNDFY_LABEL = "Foundfy published it for me";
 export const ACTION_REPORT_CONFIRM_LABEL = "Confirm";
 export const ACTION_REPORT_BACK_LABEL = "Back";
-export const ACTION_PUBLISHED_BY_HEADING = "Published by";
+// Owner-attested provenance: Foundfy records what the owner reported, it does not
+// authenticate who published the change.
+export const ACTION_PUBLISHED_BY_HEADING = "Reported by you";
 export const ACTION_PUBLISHED_BY_LABELS: Record<ExternalPublisher, string> = {
-  owner: "You or your team (Foundfy did not publish this change)",
-  foundfy_manual: "Foundfy, by hand on your site",
+  owner: "You or your team published it (as you reported; Foundfy did not publish this change)",
+  foundfy_manual: "Foundfy published it by hand for you (as you reported)",
 };
-export const ACTION_REPORTED_AT_HEADING = "Reported as published";
+
+export function actionReportedOnCopy(reportedAt: string): string {
+  return `Reported on ${new Date(reportedAt).toLocaleString("en-US")}`;
+}
 export const ACTION_VERIFY_READY_COPY =
   "Not verified yet. A scan finished after this change was reported; check verification to compare it with the approved change.";
 
@@ -107,7 +112,11 @@ export function externalVerificationCopy(input: {
 }): string {
   const subject = input.field === "title" ? "page title" : "meta description";
   if (input.state === "verified") {
-    return `Verified — Foundfy re-checked the page and confirmed the live ${subject} matches the approved change. The canonical and robots settings did not change.`;
+    const others =
+      input.field === "title"
+        ? "the canonical, robots or social image tags"
+        : "the page title, canonical, robots or social image tags";
+    return `Verified — Foundfy re-checked the page and confirmed the live ${subject} matches the approved change, with no unapproved change to ${others}.`;
   }
   if (input.state === "not_verified") {
     return `Not verified — ${input.reason ?? `the live ${subject} does not match the approved change.`}`;
