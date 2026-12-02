@@ -103,6 +103,66 @@ describe("compareObservations", () => {
     );
   });
 
+  it("does not report a retired trailing-slash redirect finding as fixed", () => {
+    const previous = buildStoredObservation({
+      id: "prev-slash-redirect",
+      ruleKey: "indexability.redirecting_url",
+      subjectKey: "page:old:redirect",
+      pageUrl: "https://example.com/contacto",
+      evidence: {
+        requestedUrl: "https://example.com/contacto",
+        finalUrl: "https://example.com/contacto/",
+        redirectChain: [{ url: "https://example.com/contacto", statusCode: 301 }],
+      },
+    });
+    const coverage = withCrawledPage(buildEmptyCoverage(), "https://example.com/contacto/");
+
+    const result = compare([previous], [], coverage);
+
+    expect(result.comparison.fixed).toBe(0);
+    expect(result.comparison.unverified).toBe(0);
+    expect(result.comparison.fixedFindings).toEqual([]);
+  });
+
+  it("still reports a real redirect that disappeared as fixed", () => {
+    const previous = buildStoredObservation({
+      id: "prev-real-redirect",
+      ruleKey: "indexability.redirecting_url",
+      subjectKey: "page:old:redirect",
+      pageUrl: "http://example.com/contacto",
+      evidence: {
+        requestedUrl: "http://example.com/contacto",
+        finalUrl: "https://example.com/contacto",
+        redirectChain: [{ url: "http://example.com/contacto", statusCode: 301 }],
+      },
+    });
+    const coverage = withCrawledPage(buildEmptyCoverage(), "http://example.com/contacto");
+
+    const result = compare([previous], [], coverage);
+
+    expect(result.comparison.fixed + result.comparison.unverified).toBe(1);
+  });
+
+  it("keeps a slash-only redirect present in both scans as still present", () => {
+    const build = (id: string) =>
+      buildStoredObservation({
+        id,
+        ruleKey: "indexability.redirecting_url",
+        subjectKey: `page:${id}:redirect`,
+        pageUrl: "https://example.com/contacto",
+        evidence: {
+          requestedUrl: "https://example.com/contacto",
+          finalUrl: "https://example.com/contacto/",
+          redirectChain: [{ url: "https://example.com/contacto", statusCode: 301 }],
+        },
+      });
+
+    const result = compare([build("prev")], [build("curr")]);
+
+    expect(result.comparison.stillPresent).toBe(1);
+    expect(result.comparison.fixed).toBe(0);
+  });
+
   it("handles partial broken-link improvement at raw finding level", () => {
     const target = "https://example.com/dead";
     const previous = [

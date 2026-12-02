@@ -4,6 +4,67 @@ export function normalizeComparableUrl(url: string, baseUrl?: string): string | 
   return normalizeCrawlUrl(url, baseUrl);
 }
 
+function withoutTrailingSlash(rawUrl: string): string | null {
+  try {
+    const parsed = new URL(rawUrl);
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname.replace(/\/+$/, "")}${parsed.search}`;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True when every hop of a redirect only adds or removes a trailing slash on the
+ * same URL (same protocol, host, path and query). Foundfy normalizes trailing
+ * slashes when it discovers URLs, so it cannot tell whether the site itself links
+ * to the other form: such a redirect is not reported as a finding. Protocol, host,
+ * path or query changes are still real redirects.
+ */
+export function isTrailingSlashOnlyRedirect(input: {
+  requestedUrl: unknown;
+  finalUrl: unknown;
+  redirectChain?: unknown;
+}): boolean {
+  if (typeof input.requestedUrl !== "string" || typeof input.finalUrl !== "string") {
+    return false;
+  }
+  const hops = Array.isArray(input.redirectChain) ? input.redirectChain : [];
+  const urls = [
+    input.requestedUrl,
+    ...hops.map((hop) => (hop && typeof hop === "object" ? (hop as { url?: unknown }).url : null)),
+    input.finalUrl,
+  ];
+  if (urls.some((url) => typeof url !== "string")) {
+    return false;
+  }
+  if (input.requestedUrl === input.finalUrl && hops.length === 0) {
+    return false;
+  }
+
+  const keys = urls.map((url) => withoutTrailingSlash(url as string));
+  return keys.every((key) => key !== null && key === keys[0]);
+}
+
+/**
+ * A stored `indexability.redirecting_url` finding that only reflects a trailing-slash
+ * redirect. Crawls before this rule change recorded these; they disappear afterwards
+ * without any change on the site, so they must not be reported as fixed or used to
+ * prioritize rescans.
+ */
+export function isRetiredTrailingSlashRedirectFinding(observation: {
+  ruleKey: string;
+  evidence?: Record<string, unknown> | null;
+}): boolean {
+  return (
+    observation.ruleKey === "indexability.redirecting_url" &&
+    isTrailingSlashOnlyRedirect({
+      requestedUrl: observation.evidence?.requestedUrl,
+      finalUrl: observation.evidence?.finalUrl,
+      redirectChain: observation.evidence?.redirectChain,
+    })
+  );
+}
+
 export function urlsMatch(left: string, right: string, baseUrl?: string): boolean {
   const normalizedLeft = normalizeComparableUrl(left, baseUrl);
   const normalizedRight = normalizeComparableUrl(right, baseUrl);

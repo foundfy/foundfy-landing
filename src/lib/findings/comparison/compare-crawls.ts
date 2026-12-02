@@ -3,6 +3,7 @@ import {
   listObservations,
 } from "@/lib/observations/db/repository";
 import type { StoredObservation } from "@/lib/observations/types";
+import { isRetiredTrailingSlashRedirectFinding } from "@/lib/observations/utils";
 import { buildComparisonKey } from "./comparison-key";
 import { buildCrawlCoverage } from "./crawl-coverage";
 import { findPreviousCompletedCrawlRun } from "./previous-crawl";
@@ -65,6 +66,11 @@ export function compareObservations(
 
   for (const [key, previousObservation] of previousByKey) {
     if (currentByKey.has(key)) {
+      continue;
+    }
+
+    // No longer reported by the current rules, so its absence is not a fix.
+    if (isRetiredTrailingSlashRedirectFinding(previousObservation)) {
       continue;
     }
 
